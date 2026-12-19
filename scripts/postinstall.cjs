@@ -94,5 +94,11 @@ for (const cli of unique) {
     execSync(`"${cli}" --install-extension "${vsixPath}" --force`, {
       stdio: "ignore",
     });
+    // Before it had a publisher, the extension was installed under this ID, and
+    // the two copies can't run together. Fails harmlessly when it isn't there.
+    execSync(
+      `"${cli}" --uninstall-extension undefined_publisher.walkthrough-bridge`,
+      { stdio: "ignore" },
+    );
   } catch {}
 }

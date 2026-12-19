@@ -29,8 +29,9 @@ describe("postinstall integration", () => {
   );
   let vsixExisted: boolean;
 
-  function addFakeCode() {
-    const fakeCode = `#!/bin/sh\necho "$@" >> "${logFile}"`;
+  function addFakeCode({ installFails = false } = {}) {
+    const exitCode = installFails ? 1 : 0;
+    const fakeCode = `#!/bin/sh\necho "$@" >> "${logFile}"\nexit ${exitCode}`;
     writeFileSync(join(fakeBinDir, "code"), fakeCode);
     chmodSync(join(fakeBinDir, "code"), 0o755);
   }
@@ -77,6 +78,35 @@ describe("postinstall integration", () => {
     expect(log).toContain("--install-extension");
     expect(log).toContain("walkthrough-bridge.vsix");
     expect(log).toContain("--force");
+  });
+
+  test("then removes the copy from before the extension had a publisher", () => {
+    // Arrange
+    addFakeCode();
+
+    // Act
+    runPostinstall();
+
+    // Assert
+    const calls = readFileSync(logFile, "utf-8").trim().split("\n");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toContain("--install-extension");
+    expect(calls[1]).toBe(
+      "--uninstall-extension undefined_publisher.walkthrough-bridge",
+    );
+  });
+
+  test("keeps the old copy when the new one can't be installed", () => {
+    // Arrange
+    addFakeCode({ installFails: true });
+
+    // Act
+    runPostinstall();
+
+    // Assert
+    expect(readFileSync(logFile, "utf-8")).not.toContain(
+      "--uninstall-extension",
+    );
   });
 
   test("exits 0 and skips CLI when vsix is missing", () => {

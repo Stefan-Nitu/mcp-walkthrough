@@ -2,7 +2,7 @@
 
 > **Auto-generated** - Run `scripts/generate-project-tree.sh` to update
 
-Last updated: 2026-12-20 01:02:35
+Last updated: 2026-12-20 01:03:47
 
 ## Directory Structure
 
@@ -38,6 +38,7 @@ Last updated: 2026-12-20 01:02:35
 |   |-- bridge-sockets.test.ts
 |   |-- bridge.test.ts
 |   |-- code-cli.test.ts
+|   |-- extension-install.test.ts
 |   |-- postinstall.test.ts
 |   |-- socket.test.ts
 |   |-- tts.test.ts
@@ -74,11 +75,11 @@ Last updated: 2026-12-20 01:02:35
 |-- tsconfig.build.json
 `-- tsconfig.json
 
-11 directories, 55 files
+11 directories, 56 files
 ```
 
 ## Statistics
 
 - **Source files**: 8 TypeScript files
-- **Test files**: 9 TypeScript files
+- **Test files**: 10 TypeScript files
 
