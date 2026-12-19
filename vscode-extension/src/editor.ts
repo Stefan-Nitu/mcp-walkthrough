@@ -1,7 +1,16 @@
-import { resolve } from "node:path";
 import * as vscode from "vscode";
+import { isInWorkspace } from "./workspace-scope";
 
 type Result = Record<string, unknown>;
+
+export function assertInWorkspace(filePath: string): void {
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  if (folders.length === 0) return;
+  const paths = folders.map((folder) => folder.uri.fsPath);
+  if (!isInWorkspace(filePath, paths)) {
+    throw new Error(`File path outside workspace: ${filePath}`);
+  }
+}
 
 export async function openFileAtLine(
   filePath: string,
@@ -11,13 +20,7 @@ export async function openFileAtLine(
   endChar?: number,
   revealType: vscode.TextEditorRevealType = vscode.TextEditorRevealType.AtTop,
 ): Promise<vscode.TextEditor> {
-  const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  if (workspaceRoot) {
-    const resolved = resolve(filePath);
-    if (!resolved.startsWith(`${workspaceRoot}/`)) {
-      throw new Error("File path outside workspace");
-    }
-  }
+  assertInWorkspace(filePath);
 
   const activeTerminal = vscode.window.activeTerminal;
 

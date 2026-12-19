@@ -147,7 +147,7 @@ AI Agent  →  MCP Server (stdio)  →  Unix socket  →  VS Code Extension  →
 1. Agent calls walkthrough tools via MCP
 2. MCP server sends steps to VS Code extension via workspace-specific Unix socket
 3. Extension shows bubbles, moves selection, narrates with TTS (Edge TTS + native fallback)
-4. Each VS Code window gets its own socket — multiple windows work independently
+4. Each workspace folder gets its own socket — multiple windows work independently, and multi-root workspaces work in every folder
 5. Focus stays in your terminal — code appears in the editor beside it
 
 TTS runs in the VS Code extension, not the MCP server. Keyboard shortcuts trigger the same narration path as MCP tool calls.

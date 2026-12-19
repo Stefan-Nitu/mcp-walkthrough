@@ -2,7 +2,7 @@
 
 > **Auto-generated** - Run `scripts/generate-project-tree.sh` to update
 
-Last updated: 2026-12-20 00:57:50
+Last updated: 2026-12-20 01:02:35
 
 ## Directory Structure
 
@@ -35,18 +35,21 @@ Last updated: 2026-12-20 00:57:50
 |   |-- socket.ts
 |   `-- tts.ts
 |-- tests
+|   |-- bridge-sockets.test.ts
 |   |-- bridge.test.ts
 |   |-- code-cli.test.ts
 |   |-- postinstall.test.ts
 |   |-- socket.test.ts
 |   |-- tts.test.ts
 |   |-- walkthrough-coordinator.test.ts
-|   `-- walkthrough-dispatcher.test.ts
+|   |-- walkthrough-dispatcher.test.ts
+|   `-- workspace-scope.test.ts
 |-- vscode-extension
 |   |-- out
 |   |   |-- extension.js
 |   |   `-- extension.js.map
 |   |-- src
+|   |   |-- bridge-sockets.ts
 |   |   |-- config.ts
 |   |   |-- editor.ts
 |   |   |-- explanations.ts
@@ -54,7 +57,8 @@ Last updated: 2026-12-20 00:57:50
 |   |   |-- tts.ts
 |   |   |-- types.ts
 |   |   |-- walkthrough-coordinator.ts
-|   |   `-- walkthrough.ts
+|   |   |-- walkthrough.ts
+|   |   `-- workspace-scope.ts
 |   |-- esbuild.js
 |   |-- package-lock.json
 |   |-- package.json
@@ -63,17 +67,18 @@ Last updated: 2026-12-20 00:57:50
 |   `-- walkthrough-bridge.vsix
 |-- biome.json
 |-- CLAUDE.md
+|-- LICENSE
 |-- package-lock.json
 |-- package.json
 |-- README.md
 |-- tsconfig.build.json
 `-- tsconfig.json
 
-11 directories, 50 files
+11 directories, 55 files
 ```
 
 ## Statistics
 
 - **Source files**: 8 TypeScript files
-- **Test files**: 7 TypeScript files
+- **Test files**: 9 TypeScript files
 
