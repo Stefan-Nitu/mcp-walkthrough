@@ -154,13 +154,15 @@ TTS runs in the VS Code extension, not the MCP server. Keyboard shortcuts trigge
 
 ### Finding the editor window
 
-Each window's extension listens on a socket named after the window's first workspace folder. For every request, the server looks for that socket by walking up from each of these, in order:
+Each window's extension listens on a socket named after the window's first workspace folder. Tour controls such as `next`, `stop` and status go to the window running the tour. For every other request, the server looks for that socket by walking up from each of these, in order:
 
-- the folders of the files the request shows, so a request reaches the window that holds its files
-- the window that answered last, so `next`, `stop` and status reach the window running the tour
+- the folders of the files the request shows, so a request reaches the window that holds its files; a tour prefers a window that holds all of its steps
+- the window that showed something last
 - `WALKTHROUGH_WORKSPACE`, if set
 - the workspace roots the MCP client reports, if it supports roots
 - the server's working directory
+
+Reading the selection tries the window that showed something last at the end, since you select code in your own project's window.
 
 A socket nothing listens on, such as one a crashed window left behind, is skipped. If none of these lead to your project, for example with a global config whose server starts in your home directory, set `WALKTHROUGH_WORKSPACE` to the folder open in the editor:
 
