@@ -32,7 +32,7 @@ Both extensions register `walkthrough.next/prev/stop` commands — they conflict
 
 ## msedge-tts pnpm Enforcement
 
-`msedge-tts` has `"preinstall": "npx only-allow pnpm"` which fails with bun. Fixed via `bun patch` — see `patches/msedge-tts@2.0.4.patch`.
+`msedge-tts` has `"preinstall": "npx only-allow pnpm"`. Bun doesn't run install scripts of untrusted dependencies, so `bun install` only reports it as blocked. Don't add it to `trustedDependencies`.
 
 ## Edge TTS Initialization
 
