@@ -2,7 +2,7 @@
 
 > **Auto-generated** - Run `scripts/generate-project-tree.sh` to update
 
-Last updated: 2026-10-06 17:12:30
+Last updated: 2026-12-20 00:57:50
 
 ## Directory Structure
 
@@ -59,16 +59,17 @@ Last updated: 2026-10-06 17:12:30
 |   |-- package-lock.json
 |   |-- package.json
 |   |-- tsconfig.json
+|   |-- walkthrough-bridge-0.0.1.vsix
 |   `-- walkthrough-bridge.vsix
-|-- CLAUDE.md
-|-- README.md
 |-- biome.json
+|-- CLAUDE.md
 |-- package-lock.json
 |-- package.json
+|-- README.md
 |-- tsconfig.build.json
 `-- tsconfig.json
 
-11 directories, 49 files
+11 directories, 50 files
 ```
 
 ## Statistics
