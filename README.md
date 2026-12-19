@@ -124,7 +124,7 @@ View or update global config. Changes persist across sessions.
 
 - **voice** — Toggle voice narration on/off
 - **showBubbles** — Toggle explanation bubbles on/off
-- **autoplay** — Auto-advance to next step after narration finishes
+- **autoplay** — Auto-advance to next step after narration finishes. With voice off, the tour waits for Next
 - **autoplayDelay** — Extra delay in ms after narration (additive)
 
 ### Keyboard Shortcuts

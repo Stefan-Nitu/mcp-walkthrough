@@ -91,15 +91,22 @@ export function createWalkthroughCoordinator(
   let highlightIndex = 0;
   let skipNextAuto = false;
   let paused = false;
+  // The shell owes one next("auto") for every playing state it was handed.
+  let autoPending = false;
 
   let latest: WalkthroughState | null = null;
   let waiting: ((value: WalkthroughState) => void) | null = null;
+
+  function deliver(state: WalkthroughState): WalkthroughState {
+    autoPending = !state.paused;
+    return state;
+  }
 
   function pushState(state: WalkthroughState) {
     if (waiting) {
       const resolve = waiting;
       waiting = null;
-      resolve(state);
+      resolve(deliver(state));
     } else {
       latest = state;
     }
@@ -109,7 +116,7 @@ export function createWalkthroughCoordinator(
     if (latest !== null) {
       const v = latest;
       latest = null;
-      return Promise.resolve(v);
+      return Promise.resolve(deliver(v));
     }
     return new Promise((resolve) => {
       waiting = resolve;
@@ -218,7 +225,7 @@ export function createWalkthroughCoordinator(
     stepIndex = 0;
     phase = "show";
     highlightIndex = 0;
-    skipNextAuto = false;
+    skipNextAuto = autoPending;
     paused = false;
     latest = null;
     log(`start: ${newSteps.length} steps`);
@@ -229,17 +236,15 @@ export function createWalkthroughCoordinator(
     return steps[stepIndex]?.highlights?.length ?? 0;
   }
 
-  // A manual move cuts off the narration in flight, whose auto-advance must
-  // be swallowed. A paused tour has no narration in flight, so it only unpauses.
+  // Moving cuts off the narration in flight, whose auto-advance must be
+  // swallowed. At rest there is none, and a skip would eat the next real one.
   function takeManualControl() {
-    if (paused) {
-      paused = false;
-    } else {
-      skipNextAuto = true;
-    }
+    paused = false;
+    skipNextAuto = autoPending;
   }
 
   function next(type: "manual" | "auto") {
+    if (type === "auto") autoPending = false;
     if (phase === "inactive") return;
 
     if (type === "auto") {
@@ -248,6 +253,8 @@ export function createWalkthroughCoordinator(
         skipNextAuto = false;
         return;
       }
+      // With voice off there is no narration end to advance from.
+      if (!getConfig().voiceEnabled) return;
       if (phase === "idle" && !getConfig().autoplay) return;
     } else {
       takeManualControl();
@@ -328,9 +335,6 @@ export function createWalkthroughCoordinator(
     if (phase === "inactive") return NOT_RUNNING;
     if (paused) return { ok: true };
     paused = true;
-    // The cut-off narration's auto-advance is ignored while paused, so a skip
-    // left over from a manual move would otherwise eat the first one after resume.
-    skipNextAuto = false;
     log(`pause: step=${stepIndex} phase=${phase} hl=${highlightIndex}`);
     push();
     return { ok: true };
@@ -339,7 +343,7 @@ export function createWalkthroughCoordinator(
   function resume(): ControlResult {
     if (phase === "inactive") return NOT_RUNNING;
     if (!paused) return { ok: true };
-    paused = false;
+    takeManualControl();
     log(`resume: step=${stepIndex} phase=${phase} hl=${highlightIndex}`);
     push();
     return { ok: true };
