@@ -260,9 +260,12 @@ export function createWalkthroughCoordinator(
         skipNextAuto = false;
         return;
       }
-      // With nothing narrated there is no end of it to advance from.
-      if (!getConfig().voiceEnabled || !hasNarration()) return;
-      if (phase === "idle" && !getConfig().autoplay) return;
+      if (phase === "idle") {
+        if (!getConfig().autoplay) return;
+      } else if (!getConfig().voiceEnabled || !hasNarration()) {
+        // With nothing narrated there is no end of it to advance from.
+        return;
+      }
     } else {
       takeManualControl();
     }

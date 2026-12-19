@@ -132,6 +132,25 @@ describe("WalkthroughCoordinator", () => {
       await expectNothing(pull);
     });
 
+    test("leaves a step on a single Next when voice is off", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(
+        makeConfig({ voiceEnabled: false, autoplay: true }),
+      );
+      sut.start([makeStep({ highlights: undefined }), makeStep()]);
+      await pull(); // step 0 show
+      sut.next("auto"); // holds, nothing narrated
+
+      // Act
+      sut.next("manual");
+      await pull(); // step 0 idle
+      sut.next("auto");
+
+      // Assert
+      const state = await pull();
+      expect(state).toMatchObject({ stepIndex: 1, phase: "show" });
+    });
+
     test("goes straight to the highlights of a step without an explanation", async () => {
       // Arrange
       const { sut, pull } = makeSUT();
