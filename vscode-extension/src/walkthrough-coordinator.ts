@@ -158,7 +158,7 @@ export function createWalkthroughCoordinator(
     const statusLabel = `${statusIcon} ${stepLabel}${hlLabel}${step.title ? ` · ${step.title}` : ""}`;
 
     const bubbleBase = buildBubbleText(
-      step.explanation,
+      step.explanation ?? "",
       highlights,
       phase,
       highlightIndex,
@@ -169,7 +169,10 @@ export function createWalkthroughCoordinator(
 
     if (phase === "show") {
       selection = { line: step.line, endLine: step.endLine };
-      speak = voiceEnabled ? stripMarkdown(step.explanation) : null;
+      speak =
+        voiceEnabled && step.explanation
+          ? stripMarkdown(step.explanation)
+          : null;
     } else if (phase === "highlight") {
       const hl = highlights[highlightIndex];
       if (hl) {
@@ -236,6 +239,10 @@ export function createWalkthroughCoordinator(
     return steps[stepIndex]?.highlights?.length ?? 0;
   }
 
+  function hasNarration(): boolean {
+    return Boolean(steps[stepIndex]?.explanation) || numHighlights() > 0;
+  }
+
   // Moving cuts off the narration in flight, whose auto-advance must be
   // swallowed. At rest there is none, and a skip would eat the next real one.
   function takeManualControl() {
@@ -253,8 +260,8 @@ export function createWalkthroughCoordinator(
         skipNextAuto = false;
         return;
       }
-      // With voice off there is no narration end to advance from.
-      if (!getConfig().voiceEnabled) return;
+      // With nothing narrated there is no end of it to advance from.
+      if (!getConfig().voiceEnabled || !hasNarration()) return;
       if (phase === "idle" && !getConfig().autoplay) return;
     } else {
       takeManualControl();

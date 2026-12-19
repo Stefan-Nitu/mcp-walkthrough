@@ -132,6 +132,37 @@ describe("WalkthroughCoordinator", () => {
       await expectNothing(pull);
     });
 
+    test("goes straight to the highlights of a step without an explanation", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT();
+      sut.start([makeStep({ explanation: undefined })]);
+      const shown = await pull();
+
+      // Act
+      sut.next("auto");
+
+      // Assert
+      expect(shown).toMatchObject({ phase: "show", speak: null });
+      expect(await pull()).toMatchObject({
+        phase: "highlight",
+        speak: "Default highlight",
+      });
+    });
+
+    test("stays on a step that has nothing to narrate", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(makeConfig({ autoplay: true }));
+      const silent = { explanation: undefined, highlights: undefined };
+      sut.start([makeStep(silent), makeStep()]);
+      await pull(); // show
+
+      // Act
+      sut.next("auto");
+
+      // Assert
+      await expectNothing(pull);
+    });
+
     test("overwrites stale state after manual prev", async () => {
       // Arrange
       const { sut, pull } = makeSUT();
