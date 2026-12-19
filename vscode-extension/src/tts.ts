@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
@@ -59,7 +59,6 @@ async function getEdgeTts(voice: string): Promise<MsEdgeTTS> {
     );
     currentVoice = voice;
     edgeTtsDir = join(tmpdir(), `walkthrough-tts-${process.pid}`);
-    mkdirSync(edgeTtsDir, { recursive: true });
   }
   return edgeTts;
 }
@@ -84,14 +83,22 @@ async function speakEdgeTts(
 ): Promise<void> {
   const tts = await getEdgeTts(voice);
   if (!edgeTtsDir) throw new Error("Edge TTS dir not initialized");
-  const result = await tts.toFile(edgeTtsDir, text);
-  const playerArgs = getPlayerArgs(result.audioFilePath);
-  if (playerArgs && isCurrent()) {
-    await runProcess(...playerArgs);
-  }
+  // The text is sent as XML, and the service hangs up on a bare & or <.
+  const xml = text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  // macOS clears old temp folders while the editor stays open.
+  mkdirSync(edgeTtsDir, { recursive: true });
+  // Every clip is named audio.mp3, so one still being made when the next starts
+  // would end up in the same file.
+  const clipDir = mkdtempSync(join(edgeTtsDir, "clip-"));
   try {
-    rmSync(result.audioFilePath, { force: true });
-  } catch {}
+    const result = await tts.toFile(clipDir, xml);
+    const playerArgs = getPlayerArgs(result.audioFilePath);
+    if (playerArgs && isCurrent()) {
+      await runProcess(...playerArgs);
+    }
+  } finally {
+    rmSync(clipDir, { recursive: true, force: true });
+  }
 }
 
 function speakNative(text: string): Promise<void> {

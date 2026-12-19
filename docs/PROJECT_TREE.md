@@ -2,7 +2,7 @@
 
 > **Auto-generated** - Run `scripts/generate-project-tree.sh` to update
 
-Last updated: 2026-12-20 01:03:47
+Last updated: 2026-12-20 01:13:36
 
 ## Directory Structure
 
@@ -17,8 +17,6 @@ Last updated: 2026-12-20 01:03:47
 |   |-- PROJECT_TREE.md
 |   |-- TDD.md
 |   `-- TESTING.md
-|-- patches
-|   `-- msedge-tts@2.0.4.patch
 |-- scripts
 |   |-- generate-project-tree.sh
 |   |-- postinstall.cjs
@@ -39,6 +37,7 @@ Last updated: 2026-12-20 01:03:47
 |   |-- bridge.test.ts
 |   |-- code-cli.test.ts
 |   |-- extension-install.test.ts
+|   |-- extension-tts.test.ts
 |   |-- postinstall.test.ts
 |   |-- socket.test.ts
 |   |-- tts.test.ts
@@ -75,11 +74,11 @@ Last updated: 2026-12-20 01:03:47
 |-- tsconfig.build.json
 `-- tsconfig.json
 
-11 directories, 56 files
+10 directories, 56 files
 ```
 
 ## Statistics
 
 - **Source files**: 8 TypeScript files
-- **Test files**: 10 TypeScript files
+- **Test files**: 11 TypeScript files
 
