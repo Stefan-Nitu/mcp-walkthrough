@@ -70,12 +70,15 @@ describe("extension", () => {
     editor.folders = folders;
     editor.shown = [];
     activate(context);
-    while (socketCandidates([APP]).length === 0) await Bun.sleep(1);
+    const isFound = (folder: string) => socketCandidates([folder]).length > 0;
+    while (!folders.every(isFound)) await Bun.sleep(1);
   }
 
-  afterEach(() => {
+  function closeWindow() {
     for (const item of context.subscriptions.splice(0)) item.dispose();
-  });
+  }
+
+  afterEach(closeWindow);
 
   // Finds the window from a folder, as the MCP server does.
   function send(
@@ -125,6 +128,31 @@ describe("extension", () => {
 
     // Assert
     expect(socketCandidates([DOCS])).toEqual(socketCandidates([APP]));
+  });
+
+  test("is no longer found once it closes", async () => {
+    // Arrange
+    await openWindow([APP, DOCS]);
+
+    // Act
+    closeWindow();
+    await Bun.sleep(20);
+
+    // Assert
+    expect(socketCandidates([APP, DOCS])).toEqual([]);
+  });
+
+  test("is not found when it closes while still starting", async () => {
+    // Arrange
+    editor.folders = [APP, DOCS];
+    activate(context);
+
+    // Act
+    closeWindow();
+    await Bun.sleep(20);
+
+    // Assert
+    expect(socketCandidates([APP, DOCS])).toEqual([]);
   });
 
   test("refuses a tour with a file outside the workspace", async () => {

@@ -1,6 +1,6 @@
 import type * as http from "node:http";
 import * as vscode from "vscode";
-import { openBridgeSocket } from "./bridge-sockets";
+import { type BridgeSocket, openBridgeSocket } from "./bridge-sockets";
 import { getConfig, updateConfig } from "./config";
 import { assertInWorkspace, getSelection, openFileAtLine } from "./editor";
 import { createExplanations } from "./explanations";
@@ -156,18 +156,32 @@ export function activate(context: vscode.ExtensionContext) {
     }
   };
 
+  let socket: BridgeSocket | undefined;
+  let closed = false;
+  context.subscriptions.push({
+    dispose: () => {
+      closed = true;
+      socket?.close();
+    },
+  });
+
   openBridgeSocket(firstFolder, onRequest)
-    .then((socket) => {
+    .then((opened) => {
+      // The window can close before its socket is open.
+      if (closed) {
+        opened.close();
+        return;
+      }
+      socket = opened;
       // Changing the first folder restarts the extension, so only the others
       // can change while it runs.
-      const linkOthers = () => socket.linkFolders(folders().slice(1));
+      const linkOthers = () => opened.linkFolders(folders().slice(1));
       context.subscriptions.push(
-        { dispose: () => socket.close() },
         vscode.workspace.onDidChangeWorkspaceFolders(linkOthers),
       );
       linkOthers();
       vscode.window.showInformationMessage(
-        `Walkthrough bridge listening on ${socket.path}`,
+        `Walkthrough bridge listening on ${opened.path}`,
       );
     })
     .catch((err: Error) => {
