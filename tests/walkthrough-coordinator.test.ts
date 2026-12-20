@@ -459,6 +459,43 @@ describe("WalkthroughCoordinator", () => {
       expect(state.phase).toBe("show");
     });
 
+    for (const explanation of [undefined, "```\ncode\n```"]) {
+      test(`leaves a step whose intro has nothing to read out (${explanation ? "only code" : "none"})`, async () => {
+        // Arrange
+        const { sut, pull } = makeSUT();
+        sut.start([makeStep(), makeStep({ explanation })]);
+        await pull();
+        sut.goto(1);
+        sut.next("auto"); // end of the line it cut off
+        await pull(); // the silent intro
+        sut.next("auto");
+        await pull(); // first highlight
+
+        // Act
+        sut.prev("manual");
+
+        // Assert
+        expect(await pull()).toMatchObject({ stepIndex: 0, phase: "show" });
+      });
+    }
+
+    test("goes to the intro when voice is off, since the tour waits there", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(makeConfig({ voiceEnabled: false }));
+      sut.start([makeStep(), makeStep({ explanation: undefined })]);
+      await pull();
+      sut.goto(1);
+      await pull();
+      sut.next("manual");
+      await pull(); // first highlight
+
+      // Act
+      sut.prev("manual");
+
+      // Assert
+      expect(await pull()).toMatchObject({ stepIndex: 1, phase: "show" });
+    });
+
     test("replays the first step's intro, then carries on", async () => {
       // Arrange
       const { sut, pull } = makeSUT();
