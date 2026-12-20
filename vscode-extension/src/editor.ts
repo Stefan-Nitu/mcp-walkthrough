@@ -12,6 +12,10 @@ export function assertInWorkspace(filePath: string): void {
   }
 }
 
+let newestRequest = 0;
+
+// When a newer file is asked for while one is still opening, only the newer one
+// is shown, and the older request resolves null.
 export async function openFileAtLine(
   filePath: string,
   line: number,
@@ -19,17 +23,20 @@ export async function openFileAtLine(
   startChar?: number,
   endChar?: number,
   revealType: vscode.TextEditorRevealType = vscode.TextEditorRevealType.AtTop,
-): Promise<vscode.TextEditor> {
+): Promise<vscode.TextEditor | null> {
   assertInWorkspace(filePath);
+  const request = ++newestRequest;
 
   const activeTerminal = vscode.window.activeTerminal;
 
   const uri = vscode.Uri.file(filePath);
   const doc = await vscode.workspace.openTextDocument(uri);
+  if (request !== newestRequest) return null;
   const editor = await vscode.window.showTextDocument(doc, {
     preview: false,
     preserveFocus: true,
   });
+  if (request !== newestRequest) return null;
 
   vscode.commands.executeCommand("revealInExplorer", uri);
   setTimeout(() => {

@@ -20,6 +20,7 @@ export interface Walkthrough {
   goto(step: unknown): Result;
   pause(): Result;
   resume(): Result;
+  giveWay(): boolean;
   status(): Result;
   stop(): void;
 }
@@ -82,6 +83,38 @@ export function createWalkthrough(
     endWait();
   }
 
+  // For those that move the tour, which then takes its place on screen back.
+  function goOn() {
+    interrupt();
+    isCovered = false;
+  }
+
+  let drawnStep: number | null = null; // the step whose bubble is on screen
+  let isCovered = false; // by an explanation, until the tour goes on
+
+  async function draw(state: WalkthroughState) {
+    const { phase, stepIndex, file, position, selection, bubble } = state;
+    if (!file || !position || !bubble) return;
+
+    if (phase === "show" || drawnStep !== stepIndex) {
+      drawnStep = stepIndex;
+      await explanations.show(
+        file,
+        position.line,
+        position.endLine,
+        bubble.text,
+        bubble.title,
+      );
+    }
+    // At each point, something else may have taken the bubble's place.
+    if (phase === "highlight" && selection && drawnStep === stepIndex) {
+      await explanations.highlight(file, selection.line, selection.endLine);
+    }
+    if (phase === "show" || drawnStep !== stepIndex) return;
+    explanations.updateBubble(bubble.text);
+    if (phase === "idle") explanations.clearSelection();
+  }
+
   async function renderState(state: WalkthroughState) {
     // Opening a file takes a moment, and the user can move on in the meantime.
     const isCurrent = untilStopped();
@@ -92,45 +125,16 @@ export function createWalkthrough(
       state.phase !== "inactive",
     );
 
-    switch (state.phase) {
-      case "inactive":
-        explanations.clearSelection();
-        explanations.clear();
-        statusBarItem.hide();
-        return;
-
-      case "show":
-        if (state.bubble && state.file) {
-          await explanations.show(
-            state.file,
-            state.selection?.line ?? 1,
-            state.selection?.endLine,
-            state.bubble.text,
-            state.bubble.title,
-          );
-        }
-        break;
-
-      case "highlight":
-        if (state.file && state.selection) {
-          await explanations.highlight(
-            state.file,
-            state.selection.line,
-            state.selection.endLine,
-          );
-        }
-        if (state.bubble) {
-          explanations.updateBubble(state.bubble.text);
-        }
-        break;
-
-      case "idle":
-        if (state.bubble) {
-          explanations.updateBubble(state.bubble.text);
-        }
-        explanations.clearSelection();
-        break;
+    if (state.phase === "inactive") {
+      statusBarItem.hide();
+      if (isCovered) return; // the explanation came after the tour ended
+      drawnStep = null;
+      explanations.clearSelection();
+      explanations.clear();
+      return;
     }
+
+    if (!isCovered) await draw(state);
 
     if (state.statusLabel) {
       statusBarItem.text = state.statusLabel;
@@ -149,26 +153,27 @@ export function createWalkthrough(
 
     const { autoplay, autoplayDelay = 0 } = getConfig();
     const movesOn = state.phase === "idle" && !state.paused && autoplay;
-    if (movesOn && autoplayDelay > 0) await wait(autoplayDelay);
+    if (movesOn && autoplayDelay > 0 && isCurrent()) await wait(autoplayDelay);
   }
 
   function start(steps: WalkthroughStep[]): Result {
     log.info(`start: ${steps.length} steps`);
     coordinator.start(steps); // throws when it refuses the tour
-    interrupt();
+    drawnStep = null;
+    goOn();
     return { active: true, currentStep: 0, totalSteps: steps.length };
   }
 
   function next(): Result {
     log.info("next");
-    interrupt();
+    goOn();
     coordinator.next("manual");
     return status();
   }
 
   function prev(): Result {
     log.info("prev");
-    interrupt();
+    goOn();
     coordinator.prev("manual");
     return status();
   }
@@ -187,7 +192,10 @@ export function createWalkthrough(
 
   function pause(): Result {
     log.info("pause");
-    return control(coordinator.pause());
+    const result = coordinator.pause();
+    if (!result.ok) return result;
+    interrupt();
+    return status();
   }
 
   function resume(): Result {
@@ -197,9 +205,17 @@ export function createWalkthrough(
     return control(coordinator.resume());
   }
 
+  // Makes room for an explanation. Tells whether there is a tour to go back to.
+  function giveWay(): boolean {
+    const isPaused = pause().ok === true;
+    drawnStep = null;
+    isCovered = true;
+    return isPaused;
+  }
+
   function control(result: ControlResult): Result {
     if (!result.ok) return result;
-    interrupt();
+    goOn();
     return status();
   }
 
@@ -209,9 +225,9 @@ export function createWalkthrough(
 
   function stop() {
     log.info("stop");
-    interrupt();
+    goOn();
     coordinator.stop();
   }
 
-  return { start, next, prev, goto, pause, resume, status, stop };
+  return { start, next, prev, goto, pause, resume, giveWay, status, stop };
 }

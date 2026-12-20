@@ -41,6 +41,7 @@ export function createExplanations(
   let activeThread: vscode.CommentThread | null = null;
   let activeComment: vscode.Comment | null = null;
   let activeEditor: vscode.TextEditor | null = null;
+  let newestBubble = 0;
 
   async function show(
     filePath: string,
@@ -52,14 +53,17 @@ export function createExplanations(
     endChar?: number,
   ) {
     clear();
-    activeEditor = await openFileAtLine(
+    const request = newestBubble;
+    const editor = await openFileAtLine(
       filePath,
       line,
       endLine,
       startChar,
       endChar,
     );
-    if (!getConfig().showBubbles) return;
+    if (editor) activeEditor = editor;
+    // It may have been replaced or cleared while its file was opening.
+    if (request !== newestBubble || !getConfig().showBubbles) return;
 
     const uri = vscode.Uri.file(filePath);
     const startLine = Math.max(0, line - 1);
@@ -89,7 +93,7 @@ export function createExplanations(
     line: number,
     endLine: number | undefined,
   ) {
-    activeEditor = await openFileAtLine(
+    const editor = await openFileAtLine(
       filePath,
       line,
       endLine,
@@ -97,6 +101,7 @@ export function createExplanations(
       undefined,
       vscode.TextEditorRevealType.InCenterIfOutsideViewport,
     );
+    if (editor) activeEditor = editor;
   }
 
   function updateBubble(text: string) {
@@ -116,6 +121,7 @@ export function createExplanations(
   }
 
   function clear() {
+    newestBubble++;
     if (activeThread) {
       activeThread.dispose();
       activeThread = null;
