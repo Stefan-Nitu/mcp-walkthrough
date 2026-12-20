@@ -119,11 +119,16 @@ function speakNative(text: string): Promise<void> {
   return Promise.resolve();
 }
 
+// The returned check is true until the next stopSpeaking().
+export function untilStopped(): () => boolean {
+  const generation = speechGeneration;
+  return () => generation === speechGeneration;
+}
+
 export async function speak(text: string, voice: string): Promise<void> {
   // Edge TTS synthesizes before any player exists, so a stop during synthesis
-  // has nothing to kill; the generation check keeps that audio from playing.
-  const generation = speechGeneration;
-  const isCurrent = () => generation === speechGeneration;
+  // has nothing to kill; this check keeps that audio from playing.
+  const isCurrent = untilStopped();
   try {
     await speakEdgeTts(text, voice, isCurrent);
   } catch {

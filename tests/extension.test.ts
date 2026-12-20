@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import * as http from "node:http";
 import { join } from "node:path";
 import { socketCandidates } from "../src/socket";
+import * as tts from "../vscode-extension/src/tts";
 
 const EXTENSION = join(import.meta.dir, "../vscode-extension/src");
 const APP = `/walkthrough-test-${process.pid}/app`;
@@ -62,6 +63,7 @@ mock.module(join(EXTENSION, "config.ts"), () => ({
 }));
 // By path, because the types for "vscode" aren't installed in every checkout.
 const { activate } = await import(join(EXTENSION, "extension.ts"));
+const { createWalkthrough } = await import(join(EXTENSION, "walkthrough.ts"));
 
 describe("extension", () => {
   const context = { subscriptions: [] as { dispose(): void }[] };
@@ -169,5 +171,48 @@ describe("extension", () => {
     // Assert
     expect(result.error).toContain("/elsewhere/other.ts");
     expect(await send("/walkthrough/status")).toMatchObject({ active: false });
+  });
+});
+
+describe("tour playback", () => {
+  afterEach(() => {
+    mock.restore();
+  });
+
+  test("doesn't read out a step that was left while its file was opening", async () => {
+    // Arrange
+    const heard: string[] = [];
+    spyOn(tts, "speak").mockImplementation(async (text) => {
+      heard.push(text);
+    });
+    let finishOpening = () => {};
+    const slowFile = new Promise<void>((resolve) => {
+      finishOpening = resolve;
+    });
+    const bubbles = {
+      show: (file: string) => (file === "slow.ts" ? slowFile : undefined),
+      updateBubble() {},
+      clearSelection() {},
+    };
+    const tour = createWalkthrough(
+      { subscriptions: [] },
+      bubbles,
+      () => ({ voiceEnabled: true, autoplay: false }),
+      { info() {}, error() {} },
+    );
+    tour.start([
+      { file: "slow.ts", line: 1, explanation: "Left behind." },
+      { file: "next.ts", line: 1, explanation: "Where the user went." },
+    ]);
+
+    await Bun.sleep(0); // the first step starts opening
+
+    // Act
+    tour.goto(1);
+    finishOpening();
+    await Bun.sleep(20);
+
+    // Assert
+    expect(heard).toEqual(["Where the user went."]);
   });
 });
