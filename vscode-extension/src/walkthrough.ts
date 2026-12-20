@@ -149,7 +149,7 @@ export function createWalkthrough(
 
     const { autoplay, autoplayDelay = 0 } = getConfig();
     const movesOn = state.phase === "idle" && !state.paused && autoplay;
-    if (movesOn && autoplayDelay > 0 && isCurrent()) await wait(autoplayDelay);
+    if (movesOn && autoplayDelay > 0) await wait(autoplayDelay);
   }
 
   function start(steps: WalkthroughStep[]): Result {

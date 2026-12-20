@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
@@ -697,6 +705,72 @@ describe("finding the editor window", () => {
     expect(result.text).toBe("é");
   });
 
+  describe("with a frozen window", () => {
+    const frozen = `${TEST_DIR}-ws-a`;
+    const other = `${TEST_DIR}-ws-b`;
+
+    // Answers until it freezes. Records the limit of each request it ignores.
+    async function openFreezingWindow() {
+      let isFrozen = false;
+      await openRawWindow(frozen, (socket) => {
+        const reply =
+          'HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{"ok":true}';
+        if (!isFrozen) socket.end(reply);
+      });
+      const limits: number[] = [];
+      const wait = AbortSignal.timeout;
+      return {
+        limits,
+        freeze() {
+          isFrozen = true;
+          spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+            limits.push(ms);
+            return wait.call(AbortSignal, 20);
+          });
+        },
+      };
+    }
+
+    afterEach(() => {
+      mock.restore();
+    });
+
+    test("something new in another window hardly waits for it", async () => {
+      // Arrange
+      const { limits, freeze } = await openFreezingWindow();
+      await openWindow(other);
+      await startWalkthrough(tourOf(`${frozen}/one.ts`, `${frozen}/two.ts`));
+      freeze();
+
+      // Act
+      const result = await startWalkthrough(
+        tourOf(`${other}/one.ts`, `${other}/two.ts`),
+      );
+
+      // Assert
+      const [own, ...toFrozen] = limits;
+      expect(result.ok).toBe(true);
+      expect(own).toBe(10_000);
+      expect(new Set(toFrozen)).toEqual(new Set([1_000]));
+    });
+
+    test("looking for a tour hardly waits for it", async () => {
+      // Arrange
+      const { limits, freeze } = await openFreezingWindow();
+      const { tour } = await openWindow(other);
+      tour.running = true;
+      setRoots([frozen, other]);
+      freeze();
+
+      // Act
+      const status = await getWalkthroughStatus();
+
+      // Assert
+      expect(status).toEqual({ ok: true, window: other, active: true });
+      expect(limits).toEqual([1_000, 1_000, 10_000]);
+    });
+  });
+
   test("gives up on a window that never answers", async () => {
     // Arrange
     const workspace = `${TEST_DIR}-ws-a`;
@@ -854,6 +928,23 @@ describe("finding the editor window", () => {
       expect(status).toMatchObject({ ok: true, active: false });
     });
 
+    test("it is left alone once this session has had a tour of its own", async () => {
+      // Arrange
+      const { touring } = await openProject();
+      const own = `${TEST_DIR}-ws-b`;
+      const ownWindow = await openWindow(own);
+      await startWalkthrough(tourOf(`${own}/one.ts`, `${own}/two.ts`));
+      ownWindow.tour.running = false; // ended from the editor
+      await getWalkthroughStatus();
+
+      // Act
+      await navigateWalkthrough("stop");
+      await navigateWalkthrough("stop");
+
+      // Assert
+      expect(touring.tour.running).toBe(true);
+    });
+
     test("a new tour elsewhere leaves it running", async () => {
       // Arrange
       const { touring } = await openProject();
@@ -868,7 +959,21 @@ describe("finding the editor window", () => {
       expect(touring.tour.running).toBe(true);
     });
 
-    test("clearing reaches every window of the project", async () => {
+    test("clearing leaves its window alone if this session showed something itself", async () => {
+      // Arrange
+      const { touring } = await openProject();
+      const other = `${TEST_DIR}-ws-b`;
+      await openWindow(other);
+      await openFile(`${other}/x.ts`, 1);
+
+      // Act
+      await clearExplanations();
+
+      // Assert
+      expect(touring.requests).toEqual([]);
+    });
+
+    test("clearing reaches every window of the project if it hasn't", async () => {
       // Arrange
       const { touring, usedLast } = await openProject();
 

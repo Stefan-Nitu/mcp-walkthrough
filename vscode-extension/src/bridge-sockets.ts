@@ -55,7 +55,10 @@ export async function openBridgeSocket(
   function linkForOldServers(folder: string) {
     const link = pathFor(folderId(folder));
     if (existsSync(link)) return; // it leads to another window
-    attempt(() => unlinkSync(link)); // it can still be there, leading nowhere
+    attempt(() => {
+      readlinkSync(link); // only a link can be there and lead nowhere
+      unlinkSync(link);
+    });
     attempt(() => symlinkSync(path, link));
     links.push(link);
   }
@@ -72,10 +75,16 @@ export async function openBridgeSocket(
     attempt(() => utimesSync(path, time, time));
   }
 
+  function markUsed() {
+    setLastUsed(new Date());
+    // Some systems clean /tmp, and links go even while the socket is in use.
+    for (const link of links) attempt(() => symlinkSync(path, link));
+  }
+
   return {
     path,
     linkFolders,
-    markUsed: () => setLastUsed(new Date()),
+    markUsed,
     close() {
       linkFolders([]);
       server.close();
@@ -90,8 +99,8 @@ function attempt(change: () => void): void {
   } catch {}
 }
 
-// Crashed windows leave their socket and links behind. Nothing answers on a
-// socket that is still being opened either, so new files are left alone.
+// Crashed windows leave their socket and links behind. A socket that is still
+// being opened looks the same, so new files are left alone.
 async function removeLeftovers(): Promise<void> {
   const files = readdirSync(SOCKET_DIR).filter(
     (name) => name.startsWith(SOCKET_PREFIX) && name.endsWith(".sock"),
@@ -99,7 +108,7 @@ async function removeLeftovers(): Promise<void> {
   await Promise.all(
     files.map(async (name) => {
       const path = join(SOCKET_DIR, name);
-      if (await isAnswering(path)) return;
+      if (!(await isAbandoned(path))) return;
       attempt(() => {
         const age = Date.now() - lstatSync(path).ctimeMs;
         if (age > 10_000) unlinkSync(path);
@@ -119,12 +128,16 @@ function listen(
   });
 }
 
-function isAnswering(path: string): Promise<boolean> {
+// Any other failure to connect, such as a lack of permission, says nothing about
+// the window.
+function isAbandoned(path: string): Promise<boolean> {
   return new Promise((resolve) => {
     const client = net.createConnection({ path }, () => {
       client.destroy();
-      resolve(true);
+      resolve(false);
     });
-    client.on("error", () => resolve(false));
+    client.on("error", ({ code }: NodeJS.ErrnoException) =>
+      resolve(["ECONNREFUSED", "ENOENT", "ENOTSOCK"].includes(code ?? "")),
+    );
   });
 }

@@ -156,7 +156,7 @@ TTS runs in the VS Code extension, not the MCP server. Keyboard shortcuts trigge
 
 Each window's extension listens on a socket of its own, and leaves a link to it for each of its workspace folders. The server finds windows through those links.
 
-A request that shows files goes to the window open on one of their parent folders, the nearest one first. If several windows have that folder open, such as VS Code and Cursor on the same project, the one you used last comes first. A tour prefers a window that holds all of its steps, and its controls (`next`, `stop`, status and the rest) go to the window it started in. Only one window reads out at a time: an explanation in another window pauses the tour.
+A request that shows files goes to the window open on one of their parent folders, the nearest one first. If several windows have that folder open, such as VS Code and Cursor on the same project, the one you used last comes first. A tour prefers a window that holds all of its steps, and its controls (`next`, `stop`, status and the rest) go to the window it started in. If the same session then explains something in another window, the tour is paused, so that they don't read over each other.
 
 For a request without files, the server tries these in order, walking up from each folder:
 

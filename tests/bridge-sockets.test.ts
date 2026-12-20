@@ -230,6 +230,21 @@ describe("BridgeSocket", () => {
     });
   });
 
+  test("can be found again after /tmp has been cleaned, once it is used", async () => {
+    // Arrange
+    const window = await openWindow("window", [FOLDER_A, FOLDER_B]);
+    const links = filesOf(window).filter((file) => file !== window.path);
+    for (const link of [...links, socketPathForDir(FOLDER_A)]) rmSync(link);
+
+    // Act
+    window.markUsed();
+
+    // Assert
+    expect(await whoAnswersFor(FOLDER_A)).toBe("window");
+    expect(await whoAnswersFor(FOLDER_B)).toBe("window");
+    expect(await ask(socketPathForDir(FOLDER_A))).toBe("window");
+  });
+
   describe("after a crash", () => {
     test("a reopened window answers", async () => {
       // Arrange

@@ -75,6 +75,7 @@ type BridgeResult = Record<string, unknown>;
 
 export let bridgeAvailable: boolean | null = null;
 let tourSocket: string | null = null;
+let hasToured = false; // whether this session has started a tour of its own
 let readingSocket: string | null = null; // the window that last read something out
 let shownSockets: string[] = []; // windows shown in since the last clear, latest first
 let rootDirs: string[] = [];
@@ -82,6 +83,7 @@ let rootDirs: string[] = [];
 export function resetBridgeState(): void {
   bridgeAvailable = null;
   tourSocket = null;
+  hasToured = false;
   readingSocket = null;
   shownSockets = [];
   rootDirs = [];
@@ -103,6 +105,8 @@ const UNREACHABLE_ERROR =
 
 // No endpoint waits for narration to finish, so a window this slow is frozen.
 const REQUEST_TIMEOUT_MS = 10_000;
+// For windows that are only asked along the way, so they can't hold up the rest.
+const SIDE_REQUEST_TIMEOUT_MS = 1_000;
 
 // What connecting to a socket fails with when none of the user's windows listen
 // on it: a regular file, a file removed since it was listed, one a crashed
@@ -132,7 +136,10 @@ function findSockets(
     const holdingAll = nearest.filter((path) =>
       perFile.every((sockets) => sockets.includes(path)),
     );
-    return { searched: dirs, candidates: [...holdingAll, ...nearest] };
+    return {
+      searched: [...new Set(dirs)],
+      candidates: [...new Set([...holdingAll, ...nearest])],
+    };
   }
 
   // The server's own working directory comes last, because it is often not the
@@ -144,13 +151,12 @@ function findSockets(
 
   const project = socketCandidates(dirs);
   const shown = shownSockets.filter((path) => existsSync(path));
+  // The user selects code in their project's window, wherever files were shown.
+  const candidates =
+    endpoint === "/selection" ? [...project, ...shown] : [...shown, ...project];
   return {
-    searched: dirs,
-    // The user selects code in their project's window, wherever files were shown.
-    candidates:
-      endpoint === "/selection"
-        ? [...project, ...shown]
-        : [...shown, ...project],
+    searched: [...new Set(dirs)],
+    candidates: [...new Set(candidates)],
   };
 }
 
@@ -161,13 +167,14 @@ function requestSocket(
   socketPath: string,
   endpoint: string,
   body: string,
+  timeout = REQUEST_TIMEOUT_MS,
 ): Promise<BridgeResult | null> {
   return new Promise((resolve) => {
     const req = http.request(
       {
         socketPath,
         agent: false,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeout),
         path: endpoint,
         method: "POST",
         headers: {
@@ -205,9 +212,14 @@ function requestSocket(
 async function replaceTour(socketPath: string): Promise<void> {
   const previous = tourSocket;
   tourSocket = socketPath;
+  hasToured = true;
   if (!previous || previous === socketPath) return;
-  const body = JSON.stringify({ action: "stop" });
-  await requestSocket(previous, "/walkthrough/navigate", body);
+  await requestSocket(
+    previous,
+    "/walkthrough/navigate",
+    JSON.stringify({ action: "stop" }),
+    SIDE_REQUEST_TIMEOUT_MS,
+  );
 }
 
 // Two windows would read over each other, so the other one is told to be quiet.
@@ -215,7 +227,7 @@ async function readOnlyIn(socketPath: string): Promise<void> {
   const previous = readingSocket;
   readingSocket = socketPath;
   if (!previous || previous === socketPath) return;
-  await requestSocket(previous, "/quiet", "{}");
+  await requestSocket(previous, "/quiet", "{}", SIDE_REQUEST_TIMEOUT_MS);
 }
 
 async function socketRequest(
@@ -223,9 +235,7 @@ async function socketRequest(
   data: Record<string, unknown> = {},
   files: string[] = [],
 ): Promise<BridgeResult> {
-  const found = findSockets(endpoint, files);
-  const searched = [...new Set(found.searched)];
-  const candidates = [...new Set(found.candidates)];
+  const { searched, candidates } = findSockets(endpoint, files);
   const body = JSON.stringify(data);
   let noSelection: BridgeResult | null = null;
 
@@ -239,9 +249,11 @@ async function socketRequest(
     if (files.length > 0 && !result.error) {
       const others = shownSockets.filter((path) => path !== socketPath);
       shownSockets = [socketPath, ...others];
-      if (endpoint === "/walkthrough") await replaceTour(socketPath);
-      const isRead = endpoint === "/walkthrough" || endpoint === "/explain";
-      if (isRead) await readOnlyIn(socketPath);
+      if (endpoint === "/walkthrough") {
+        await Promise.all([replaceTour(socketPath), readOnlyIn(socketPath)]);
+      } else if (endpoint === "/explain") {
+        await readOnlyIn(socketPath);
+      }
     }
     return result;
   }
@@ -274,11 +286,14 @@ async function socketRequest(
 // A tour can come from another session, or from this server before a restart.
 // Its window need not be the one used last, so they are all asked.
 async function findTour(): Promise<string | null> {
-  for (const socketPath of findSockets("/walkthrough/status", []).candidates) {
-    const status = await requestSocket(socketPath, "/walkthrough/status", "{}");
-    if (status?.active) return socketPath;
-  }
-  return null;
+  const endpoint = "/walkthrough/status";
+  const { candidates } = findSockets(endpoint, []);
+  const statuses = await Promise.all(
+    candidates.map((path) =>
+      requestSocket(path, endpoint, "{}", SIDE_REQUEST_TIMEOUT_MS),
+    ),
+  );
+  return candidates.find((_, index) => statuses[index]?.active) ?? null;
 }
 
 // Any other window would report on, or stop, a tour that isn't this one.
@@ -286,7 +301,8 @@ async function tourRequest(
   endpoint: string,
   data: Record<string, unknown> = {},
 ): Promise<BridgeResult> {
-  const asked = tourSocket ?? (await findTour());
+  // Once this session's own tour is over, another one's is none of its business.
+  const asked = tourSocket ?? (hasToured ? null : await findTour());
   if (!asked) return socketRequest(endpoint, data);
   const result = await requestSocket(asked, endpoint, JSON.stringify(data));
   const ended = !result || result.stopped || result.active === false;
@@ -366,10 +382,13 @@ export async function showExplanation(
 }
 
 export async function clearExplanations(): Promise<BridgeResult> {
-  const windows = new Set(findSockets("/clear", []).candidates);
+  const shown = shownSockets.filter((path) => existsSync(path));
+  shownSockets = shown.slice(0, 1);
+  // If this session has shown nothing, the bubble is from another one.
+  const { candidates } = findSockets("/clear", []);
+  const windows = new Set(shown.length > 0 ? shown : candidates);
   // A running tour opens new bubbles after a clear, so its window stays included.
   if (tourSocket) windows.add(tourSocket);
-  shownSockets = shownSockets.filter((path) => existsSync(path)).slice(0, 1);
   const results = await Promise.all(
     [...windows].map((path) => requestSocket(path, "/clear", "{}")),
   );
