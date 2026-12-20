@@ -1,29 +1,13 @@
-import { createHash } from "node:crypto";
-import { existsSync, unlinkSync } from "node:fs";
-import * as http from "node:http";
-import * as net from "node:net";
+import type * as http from "node:http";
 import * as vscode from "vscode";
+import { type BridgeSocket, openBridgeSocket } from "./bridge-sockets";
 import { getConfig, updateConfig } from "./config";
-import { getSelection, openFileAtLine } from "./editor";
+import { assertInWorkspace, getSelection, openFileAtLine } from "./editor";
 import { createExplanations } from "./explanations";
 import { cleanupTts, speak, stripMarkdown } from "./tts";
 import type { WalkthroughStep } from "./walkthrough";
 import { createWalkthrough } from "./walkthrough";
 
-const SOCKET_DIR = "/tmp";
-const SOCKET_PREFIX = "walkthrough-bridge-";
-
-function socketPathForDir(dir: string): string {
-  const normalized = dir.replace(/\/+$/, "");
-  const hash = createHash("sha256")
-    .update(normalized)
-    .digest("hex")
-    .slice(0, 16);
-  return `${SOCKET_DIR}/${SOCKET_PREFIX}${hash}.sock`;
-}
-
-let server: http.Server | undefined;
-let socketPath: string | undefined;
 let walkthroughInstance: ReturnType<typeof createWalkthrough> | undefined;
 
 const log = vscode.window.createOutputChannel("Walkthrough", { log: true });
@@ -34,16 +18,15 @@ export function activate(context: vscode.ExtensionContext) {
   const walkthrough = createWalkthrough(context, explanations, getConfig, log);
   walkthroughInstance = walkthrough;
 
-  const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  if (!workspaceFolder) {
+  const folders = () =>
+    (vscode.workspace.workspaceFolders ?? []).map(({ uri }) => uri.fsPath);
+  const [firstFolder] = folders();
+  if (!firstFolder) {
     vscode.window.showWarningMessage(
       "Walkthrough bridge: no workspace folder open",
     );
     return;
   }
-
-  socketPath = socketPathForDir(workspaceFolder);
-  cleanupStaleSocket(socketPath);
 
   async function handleRequest(
     url: string,
@@ -107,8 +90,12 @@ export function activate(context: vscode.ExtensionContext) {
         explanations.clear();
         return { ok: true };
 
-      case "/walkthrough":
-        return walkthrough.start(data.steps as WalkthroughStep[]);
+      case "/walkthrough": {
+        const steps = data.steps as WalkthroughStep[];
+        // Steps render after this returns, too late to report a refused file.
+        for (const step of steps) assertInWorkspace(step.file);
+        return walkthrough.start(steps);
+      }
 
       case "/walkthrough/navigate": {
         const action = data.action as string;
@@ -142,7 +129,7 @@ export function activate(context: vscode.ExtensionContext) {
     }
   }
 
-  server = http.createServer(async (req, res) => {
+  const onRequest: http.RequestListener = async (req, res) => {
     if (req.method !== "POST" && req.method !== "GET") {
       res.writeHead(405);
       res.end();
@@ -167,51 +154,46 @@ export function activate(context: vscode.ExtensionContext) {
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: String(err) }));
     }
-  });
+  };
 
-  server.listen(socketPath, () => {
-    vscode.window.showInformationMessage(
-      `Walkthrough bridge listening on ${socketPath}`,
-    );
-  });
-
-  server.on("error", (err: NodeJS.ErrnoException) => {
-    vscode.window.showErrorMessage(
-      `Walkthrough bridge failed to start: ${err.message}`,
-    );
-  });
-
+  let socket: BridgeSocket | undefined;
+  let closed = false;
   context.subscriptions.push({
     dispose: () => {
-      server?.close();
-      if (socketPath && existsSync(socketPath)) {
-        unlinkSync(socketPath);
-      }
+      closed = true;
+      socket?.close();
     },
   });
+
+  openBridgeSocket(firstFolder, onRequest)
+    .then((opened) => {
+      // The window can close before its socket is open.
+      if (closed) {
+        opened.close();
+        return;
+      }
+      socket = opened;
+      // Changing the first folder restarts the extension, so only the others
+      // can change while it runs.
+      const linkOthers = () => opened.linkFolders(folders().slice(1));
+      context.subscriptions.push(
+        vscode.workspace.onDidChangeWorkspaceFolders(linkOthers),
+      );
+      linkOthers();
+      vscode.window.showInformationMessage(
+        `Walkthrough bridge listening on ${opened.path}`,
+      );
+    })
+    .catch((err: Error) => {
+      vscode.window.showErrorMessage(
+        `Walkthrough bridge failed to start: ${err.message}`,
+      );
+    });
 }
 
 export function deactivate() {
   walkthroughInstance?.stop();
   cleanupTts();
-  server?.close();
-  if (socketPath && existsSync(socketPath)) {
-    unlinkSync(socketPath);
-  }
-}
-
-function cleanupStaleSocket(path: string): void {
-  if (!existsSync(path)) return;
-
-  const client = net.createConnection({ path }, () => {
-    client.destroy();
-  });
-
-  client.on("error", () => {
-    try {
-      unlinkSync(path);
-    } catch {}
-  });
 }
 
 const MAX_BODY_SIZE = 1024 * 1024;

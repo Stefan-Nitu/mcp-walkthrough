@@ -11,7 +11,10 @@ import { logger } from "./utils/logger.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-const EXTENSION_ID = "undefined_publisher.walkthrough-bridge";
+const EXTENSION_ID = "stefan-nitu.walkthrough-bridge";
+// The ID editors gave the extension before it had a publisher. Both copies
+// register the same commands, so whichever starts second fails.
+const OLD_EXTENSION_ID = "undefined_publisher.walkthrough-bridge";
 const VSIX_PATH = join(
   __dirname,
   "../vscode-extension/walkthrough-bridge.vsix",
@@ -31,19 +34,20 @@ export function ensureExtensionInstalled(): void {
     return;
   }
 
-  for (const cli of clis) {
-    try {
-      const installed = execSync(`"${cli}" --list-extensions`, {
-        encoding: "utf-8",
-      });
-      if (installed.includes(EXTENSION_ID)) {
-        logger.info({ cli }, "Walkthrough bridge extension already installed");
-        continue;
-      }
-    } catch {
-      logger.warn({ cli }, "Could not check installed extensions");
-    }
+  for (const cli of clis) _ensureInstalledIn(cli);
+}
 
+export function _ensureInstalledIn(cli: string): void {
+  let installed = "";
+  try {
+    installed = execSync(`"${cli}" --list-extensions`, { encoding: "utf-8" });
+  } catch {
+    logger.warn({ cli }, "Could not check installed extensions");
+  }
+
+  if (installed.includes(EXTENSION_ID)) {
+    logger.info({ cli }, "Walkthrough bridge extension already installed");
+  } else {
     try {
       execSync(`"${cli}" --install-extension "${VSIX_PATH}"`, {
         encoding: "utf-8",
@@ -51,6 +55,18 @@ export function ensureExtensionInstalled(): void {
       logger.info({ cli }, "Installed walkthrough bridge extension");
     } catch (error) {
       logger.error({ cli, err: error }, "Failed to install extension");
+      return;
+    }
+  }
+
+  if (installed.includes(OLD_EXTENSION_ID)) {
+    try {
+      execSync(`"${cli}" --uninstall-extension ${OLD_EXTENSION_ID}`, {
+        encoding: "utf-8",
+      });
+      logger.info({ cli }, "Removed the old copy of the extension");
+    } catch (error) {
+      logger.error({ cli, err: error }, "Failed to remove the old extension");
     }
   }
 }
@@ -239,7 +255,7 @@ async function socketRequest(
     error: NO_SOCKET_ERROR,
     searched,
     otherSockets,
-    hint: `${elsewhere}The bridge listens for the editor window's first workspace folder. To show a file, pass its absolute path and have that folder open in the editor. For anything else, set WALKTHROUGH_WORKSPACE to the folder in the MCP server's env.`,
+    hint: `${elsewhere}The bridge finds an editor window by its workspace folders. To show a file, pass its absolute path and open a folder that contains it in the editor. For anything else, set WALKTHROUGH_WORKSPACE to an open folder in the MCP server's env.`,
   };
 }
 

@@ -2,7 +2,7 @@
 
 > **Auto-generated** - Run `scripts/generate-project-tree.sh` to update
 
-Last updated: 2026-10-06 17:12:30
+Last updated: 2026-12-20 03:19:27
 
 ## Directory Structure
 
@@ -17,8 +17,6 @@ Last updated: 2026-10-06 17:12:30
 |   |-- PROJECT_TREE.md
 |   |-- TDD.md
 |   `-- TESTING.md
-|-- patches
-|   `-- msedge-tts@2.0.4.patch
 |-- scripts
 |   |-- generate-project-tree.sh
 |   |-- postinstall.cjs
@@ -35,18 +33,24 @@ Last updated: 2026-10-06 17:12:30
 |   |-- socket.ts
 |   `-- tts.ts
 |-- tests
+|   |-- bridge-sockets.test.ts
 |   |-- bridge.test.ts
 |   |-- code-cli.test.ts
+|   |-- extension-install.test.ts
+|   |-- extension-tts.test.ts
+|   |-- extension.test.ts
 |   |-- postinstall.test.ts
 |   |-- socket.test.ts
 |   |-- tts.test.ts
 |   |-- walkthrough-coordinator.test.ts
-|   `-- walkthrough-dispatcher.test.ts
+|   |-- walkthrough-dispatcher.test.ts
+|   `-- workspace-scope.test.ts
 |-- vscode-extension
 |   |-- out
 |   |   |-- extension.js
 |   |   `-- extension.js.map
 |   |-- src
+|   |   |-- bridge-sockets.ts
 |   |   |-- config.ts
 |   |   |-- editor.ts
 |   |   |-- explanations.ts
@@ -54,25 +58,28 @@ Last updated: 2026-10-06 17:12:30
 |   |   |-- tts.ts
 |   |   |-- types.ts
 |   |   |-- walkthrough-coordinator.ts
-|   |   `-- walkthrough.ts
+|   |   |-- walkthrough.ts
+|   |   `-- workspace-scope.ts
 |   |-- esbuild.js
 |   |-- package-lock.json
 |   |-- package.json
 |   |-- tsconfig.json
+|   |-- walkthrough-bridge-0.0.1.vsix
 |   `-- walkthrough-bridge.vsix
-|-- CLAUDE.md
-|-- README.md
 |-- biome.json
+|-- CLAUDE.md
+|-- LICENSE
 |-- package-lock.json
 |-- package.json
+|-- README.md
 |-- tsconfig.build.json
 `-- tsconfig.json
 
-11 directories, 49 files
+10 directories, 57 files
 ```
 
 ## Statistics
 
 - **Source files**: 8 TypeScript files
-- **Test files**: 7 TypeScript files
+- **Test files**: 12 TypeScript files
 

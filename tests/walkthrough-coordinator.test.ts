@@ -28,6 +28,9 @@ function makeStep(overrides: Partial<WalkthroughStep> = {}): WalkthroughStep {
   };
 }
 
+// Code blocks are shown but never read out.
+const CODE_BLOCK = "```ts\nrun();\n```";
+
 function makeSUT(config = makeConfig()) {
   const sut = createWalkthroughCoordinator(config);
   const iter = sut[Symbol.asyncIterator]();
@@ -49,6 +52,43 @@ async function expectNothing(pull: () => Promise<WalkthroughState>) {
 }
 
 describe("WalkthroughCoordinator", () => {
+  describe("start", () => {
+    test("swallows the auto-advance of the narration it cut off", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT();
+      sut.start([makeStep()]);
+      await pull(); // show, still narrating
+
+      // Act
+      sut.start([makeStep({ file: "/test/new.ts" })]);
+      sut.next("auto"); // the cut-off narration ends
+
+      // Assert
+      const state = await pull();
+      expect(state).toMatchObject({ phase: "show", file: "/test/new.ts" });
+    });
+
+    test("keeps auto-advancing after an earlier tour has ended", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT();
+      sut.start([makeStep()]);
+      await pull(); // show
+      sut.stop();
+      sut.next("auto"); // the cut-off narration ends
+      await pull(); // inactive
+      sut.next("auto");
+
+      // Act
+      sut.start([makeStep()]);
+      await pull(); // show
+      sut.next("auto");
+
+      // Assert
+      const state = await pull();
+      expect(state.phase).toBe("highlight");
+    });
+  });
+
   describe("next(auto)", () => {
     test("advances through highlights", async () => {
       // Arrange
@@ -100,6 +140,99 @@ describe("WalkthroughCoordinator", () => {
       expect(state.phase).toBe("show");
     });
 
+    test("stays on the step when voice is off", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(
+        makeConfig({ voiceEnabled: false, autoplay: true }),
+      );
+      sut.start([makeStep(), makeStep()]);
+      await pull(); // show
+
+      // Act
+      sut.next("auto");
+
+      // Assert
+      await expectNothing(pull);
+    });
+
+    test("leaves a step on a single Next when voice is off", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(
+        makeConfig({ voiceEnabled: false, autoplay: true }),
+      );
+      sut.start([makeStep({ highlights: undefined }), makeStep()]);
+      await pull(); // step 0 show
+      sut.next("auto"); // holds, nothing narrated
+
+      // Act
+      sut.next("manual");
+
+      // Assert
+      const state = await pull();
+      expect(state).toMatchObject({ stepIndex: 1, phase: "show" });
+    });
+
+    test("goes straight to the highlights of a step without an explanation", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT();
+      sut.start([makeStep({ explanation: undefined })]);
+      const shown = await pull();
+
+      // Act
+      sut.next("auto");
+
+      // Assert
+      expect(shown).toMatchObject({ phase: "show", speak: null });
+      expect(await pull()).toMatchObject({
+        phase: "highlight",
+        speak: "Default highlight",
+      });
+    });
+
+    test("stays on a step that has nothing to narrate", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(makeConfig({ autoplay: true }));
+      const silent = { explanation: undefined, highlights: undefined };
+      sut.start([makeStep(silent), makeStep()]);
+      await pull(); // show
+
+      // Act
+      sut.next("auto");
+
+      // Assert
+      await expectNothing(pull);
+    });
+
+    test("stays on a step whose explanation is only a code block", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(makeConfig({ autoplay: true }));
+      const codeOnly = { explanation: CODE_BLOCK, highlights: undefined };
+      sut.start([makeStep(codeOnly), makeStep()]);
+      await pull(); // show
+
+      // Act
+      sut.next("auto");
+
+      // Assert
+      await expectNothing(pull);
+    });
+
+    test("stays on a last highlight that is only a code block", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(makeConfig({ autoplay: true }));
+      const codeLast = { highlights: [{ line: 5, narration: CODE_BLOCK }] };
+      sut.start([makeStep(codeLast), makeStep()]);
+      await pull(); // show
+      sut.next("auto");
+      await pull(); // highlight
+
+      // Act
+      sut.next("auto");
+
+      // Assert
+      await expectNothing(pull);
+    });
+
     test("overwrites stale state after manual prev", async () => {
       // Arrange
       const { sut, pull } = makeSUT();
@@ -138,6 +271,85 @@ describe("WalkthroughCoordinator", () => {
       // Assert
       const state = await pull();
       expect(state.stepIndex).toBe(1);
+    });
+
+    test("keeps auto-advancing when pressed at rest", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(makeConfig({ autoplay: false }));
+      sut.start([makeStep(), makeStep()]);
+      await pull(); // step 0 show
+      sut.next("auto");
+      await pull(); // step 0 highlight
+      sut.next("auto");
+      await pull(); // step 0 idle
+      sut.next("auto"); // holds at idle, nothing left narrating
+
+      // Act
+      sut.next("manual");
+      await pull(); // step 1 show
+      sut.next("auto");
+
+      // Assert
+      const state = await pull();
+      expect(state).toMatchObject({ stepIndex: 1, phase: "highlight" });
+    });
+
+    test("goes to the next highlight while the step has one", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(makeConfig({ autoplay: true }));
+      sut.start([makeStep(), makeStep()]);
+      await pull(); // step 0 show, still narrating
+
+      // Act
+      sut.next("manual");
+
+      // Assert
+      const state = await pull();
+      expect(state).toMatchObject({ stepIndex: 0, phase: "highlight" });
+    });
+
+    test("leaves a step on a single press with voice and autoplay off", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(
+        makeConfig({ voiceEnabled: false, autoplay: false }),
+      );
+      sut.start([makeStep({ highlights: undefined }), makeStep()]);
+      await pull(); // step 0 show
+      sut.next("auto"); // holds, nothing narrated
+
+      // Act
+      sut.next("manual");
+
+      // Assert
+      const state = await pull();
+      expect(state).toMatchObject({ stepIndex: 1, phase: "show" });
+    });
+
+    test("reports the new step right away when autoplay is on", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(makeConfig({ autoplay: true }));
+      sut.start([makeStep({ highlights: undefined }), makeStep()]);
+      await pull(); // step 0 show, still narrating
+
+      // Act
+      sut.next("manual");
+
+      // Assert
+      expect(sut.status().currentStep).toBe(1);
+    });
+
+    test("rests at the end of a step it cut short when autoplay is off", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(makeConfig({ autoplay: false }));
+      sut.start([makeStep({ highlights: undefined }), makeStep()]);
+      await pull(); // step 0 show, still narrating
+
+      // Act
+      sut.next("manual");
+
+      // Assert
+      const state = await pull();
+      expect(state).toMatchObject({ stepIndex: 0, phase: "idle" });
     });
 
     test("stops at the end", async () => {
@@ -509,6 +721,22 @@ describe("WalkthroughCoordinator", () => {
       // Assert
       const state = await pull();
       expect(state.phase).toBe("highlight");
+    });
+
+    test("swallows the auto-advance of the narration the pause cut off", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT();
+      sut.start([makeStep()]);
+      await pull(); // show, still narrating
+
+      // Act
+      sut.pause();
+      sut.resume();
+      sut.next("auto"); // the cut-off narration ends
+
+      // Assert
+      const state = await pull();
+      expect(state.phase).toBe("show");
     });
 
     test("auto-advances when paused right after a manual step", async () => {

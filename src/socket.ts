@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { existsSync, readdirSync, readlinkSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SOCKET_DIR = "/tmp";
@@ -19,13 +19,18 @@ export function socketPathForDir(dir: string): string {
 // first, because the editor listens for its workspace folder, which may be
 // any ancestor of the file being shown.
 export function socketCandidates(startDirs: string[]): string[] {
+  const names = bridgeFiles();
   const found: string[] = [];
   for (const start of startDirs) {
     let dir = resolve(start);
     while (true) {
-      const socketPath = socketPathForDir(dir);
-      if (!found.includes(socketPath) && existsSync(socketPath)) {
-        found.push(socketPath);
+      for (const socketPath of [
+        socketPathForDir(dir),
+        ...linkedSockets(dir, names),
+      ]) {
+        if (!found.includes(socketPath) && existsSync(socketPath)) {
+          found.push(socketPath);
+        }
       }
       const parent = dirname(dir);
       if (parent === dir) break;
@@ -33,6 +38,20 @@ export function socketCandidates(startDirs: string[]): string[] {
     }
   }
   return found;
+}
+
+// A window's socket is named after its first folder. For each of its other
+// folders it leaves a link to that socket, named after both.
+function linkedSockets(dir: string, names: string[]): string[] {
+  const prefix = `${basename(socketPathForDir(dir), ".sock")}-in-`;
+  return names.flatMap((name) => {
+    if (!name.startsWith(prefix)) return [];
+    try {
+      return [readlinkSync(join(SOCKET_DIR, name))];
+    } catch {
+      return []; // the window closed meanwhile
+    }
+  });
 }
 
 // The spec requires file:// URIs, but Cursor sends plain absolute paths.
@@ -50,12 +69,16 @@ export function rootsToDirs(roots: { uri: string }[]): string[] {
 }
 
 export function allBridgeSockets(): string[] {
+  return bridgeFiles()
+    .filter((name) => !name.includes("-in-"))
+    .map((name) => join(SOCKET_DIR, name));
+}
+
+function bridgeFiles(): string[] {
   try {
-    return readdirSync(SOCKET_DIR)
-      .filter(
-        (name) => name.startsWith(SOCKET_PREFIX) && name.endsWith(".sock"),
-      )
-      .map((name) => join(SOCKET_DIR, name));
+    return readdirSync(SOCKET_DIR).filter(
+      (name) => name.startsWith(SOCKET_PREFIX) && name.endsWith(".sock"),
+    );
   } catch {
     return [];
   }

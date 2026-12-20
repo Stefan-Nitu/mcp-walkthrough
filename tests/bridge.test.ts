@@ -19,6 +19,7 @@ import {
   startWalkthrough,
 } from "../src/bridge";
 import { socketPathForDir } from "../src/socket";
+import { openBridgeSocket } from "../vscode-extension/src/bridge-sockets";
 
 const TEST_DIR = `/tmp/walkthrough-bridge-test-${process.pid}`;
 const SOCKET_PATH = socketPathForDir(TEST_DIR);
@@ -316,16 +317,15 @@ describe("finding the editor window", () => {
   const windows: { close(): Promise<void> }[] = [];
   const plantedFiles: string[] = [];
 
-  // A window's bridge listens on the socket for its workspace folder and names
-  // that folder in every reply, so a test can tell which window answered.
-  function openWindow(
+  // Listens the way the extension does, and names its first folder in every
+  // reply, so a test can tell which window answered.
+  async function openWindow(
     workspace: string,
-    { selection = true } = {},
+    { selection = true, otherFolders = [] as string[] } = {},
   ): Promise<FakeWindow> {
-    const socketPath = socketPathForDir(workspace);
     const requests: string[] = [];
     const tour = { running: false };
-    const server = http.createServer(async (req, res) => {
+    const socket = await openBridgeSocket(workspace, async (req, res) => {
       let body = "";
       for await (const chunk of req) body += chunk;
       requests.push(req.url || "");
@@ -344,23 +344,14 @@ describe("finding the editor window", () => {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(reply));
     });
-    return new Promise((resolve) => {
-      server.listen(socketPath, () => {
-        const window: FakeWindow = {
-          requests,
-          tour,
-          close: () =>
-            new Promise((done) => {
-              server.close(() => {
-                rmSync(socketPath, { force: true });
-                done();
-              });
-            }),
-        };
-        windows.push(window);
-        resolve(window);
-      });
-    });
+    socket.linkFolders(otherFolders);
+    const window: FakeWindow = {
+      requests,
+      tour,
+      close: async () => socket.close(),
+    };
+    windows.push(window);
+    return window;
   }
 
   // A window whose replies are written by hand, to send broken ones or none.
@@ -512,6 +503,37 @@ describe("finding the editor window", () => {
     // Assert
     expect(windowA.tour.running).toBe(false);
     expect(windowB.tour.running).toBe(true);
+  });
+
+  test("sends a tour to the window with all of its folders, not one that only has the first", async () => {
+    // Arrange
+    const folderA = `${TEST_DIR}-ws-a`;
+    const folderB = `${TEST_DIR}-ws-b`;
+    await openWindow(folderA, { otherFolders: [folderB] });
+    const onlyB = await openWindow(folderB);
+
+    // Act
+    const result = await startWalkthrough(
+      tourOf(`${folderB}/one.ts`, `${folderA}/two.ts`),
+    );
+
+    // Assert
+    expect(result.window).toBe(folderA);
+    expect(onlyB.requests).toEqual([]);
+  });
+
+  test("keeps the next tour running when the same window answers for both folders", async () => {
+    // Arrange
+    const folderA = `${TEST_DIR}-ws-a`;
+    const folderB = `${TEST_DIR}-ws-b`;
+    const { tour } = await openWindow(folderA, { otherFolders: [folderB] });
+    await startWalkthrough(tourOf(`${folderA}/one.ts`, `${folderA}/two.ts`));
+
+    // Act
+    await startWalkthrough(tourOf(`${folderB}/one.ts`, `${folderB}/two.ts`));
+
+    // Assert
+    expect(tour.running).toBe(true);
   });
 
   test("leaves one tour running, and within reach, when two start at the same time", async () => {
