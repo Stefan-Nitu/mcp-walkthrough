@@ -311,6 +311,7 @@ describe("finding the editor window", () => {
   interface FakeWindow {
     requests: string[];
     tour: { running: boolean };
+    markUsed(): void;
     close(): Promise<void>;
   }
 
@@ -325,7 +326,7 @@ describe("finding the editor window", () => {
   ): Promise<FakeWindow> {
     const requests: string[] = [];
     const tour = { running: false };
-    const socket = await openBridgeSocket(workspace, async (req, res) => {
+    const socket = await openBridgeSocket(async (req, res) => {
       let body = "";
       for await (const chunk of req) body += chunk;
       requests.push(req.url || "");
@@ -344,10 +345,11 @@ describe("finding the editor window", () => {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(reply));
     });
-    socket.linkFolders(otherFolders);
+    socket.linkFolders([workspace, ...otherFolders]);
     const window: FakeWindow = {
       requests,
       tour,
+      markUsed: socket.markUsed,
       close: async () => socket.close(),
     };
     windows.push(window);
@@ -745,6 +747,141 @@ describe("finding the editor window", () => {
     expect(result).toEqual({ ok: true, window: other });
   });
 
+  describe("when something is read out in another window", () => {
+    const workspaceA = `${TEST_DIR}-ws-a`;
+    const workspaceB = `${TEST_DIR}-ws-b`;
+    const tourIn = (workspace: string) =>
+      startWalkthrough(tourOf(`${workspace}/one.ts`, `${workspace}/two.ts`));
+    const explainIn = (workspace: string) =>
+      showExplanation(`${workspace}/x.ts`, 1, 2, "x");
+
+    test("an explanation silences the window that was reading", async () => {
+      // Arrange
+      const windowA = await openWindow(workspaceA);
+      const windowB = await openWindow(workspaceB);
+      await explainIn(workspaceA);
+
+      // Act
+      await explainIn(workspaceB);
+      await explainIn(workspaceB);
+
+      // Assert
+      expect(windowA.requests).toEqual(["/explain", "/quiet"]);
+      expect(windowB.requests).toEqual(["/explain", "/explain"]);
+    });
+
+    test("a tour silences an explanation", async () => {
+      // Arrange
+      const windowA = await openWindow(workspaceA);
+      await openWindow(workspaceB);
+      await explainIn(workspaceA);
+
+      // Act
+      await tourIn(workspaceB);
+
+      // Assert
+      expect(windowA.requests).toEqual(["/explain", "/quiet"]);
+    });
+
+    test("a tour that goes on silences the explanation it was interrupted for", async () => {
+      // Arrange
+      const windowA = await openWindow(workspaceA);
+      const windowB = await openWindow(workspaceB);
+      await tourIn(workspaceA);
+      await explainIn(workspaceB);
+
+      // Act
+      await navigateWalkthrough("resume");
+
+      // Assert
+      expect(windowA.requests).toEqual([
+        "/walkthrough",
+        "/quiet",
+        "/walkthrough/navigate",
+      ]);
+      expect(windowB.requests).toEqual(["/explain", "/quiet"]);
+    });
+
+    test("only showing a file leaves it reading", async () => {
+      // Arrange
+      const windowA = await openWindow(workspaceA);
+      await openWindow(workspaceB);
+      await explainIn(workspaceA);
+
+      // Act
+      await openFile(`${workspaceB}/x.ts`, 1);
+
+      // Assert
+      expect(windowA.requests).toEqual(["/explain"]);
+    });
+  });
+
+  describe("when another session started the tour", () => {
+    // Both windows have the project open, and the one without the tour was used
+    // last.
+    async function openProject() {
+      const project = `${TEST_DIR}-ws-a`;
+      const touring = await openWindow(project);
+      const usedLast = await openWindow(project);
+      touring.tour.running = true;
+      usedLast.markUsed();
+      setRoots([project]);
+      return { touring, usedLast };
+    }
+
+    test("controls and status find its window", async () => {
+      // Arrange
+      const { touring } = await openProject();
+
+      // Act
+      const status = await getWalkthroughStatus();
+      await navigateWalkthrough("stop");
+
+      // Assert
+      expect(status.active).toBe(true);
+      expect(touring.tour.running).toBe(false);
+    });
+
+    test("status says so when there is none", async () => {
+      // Arrange
+      const { touring } = await openProject();
+      touring.tour.running = false;
+
+      // Act
+      const status = await getWalkthroughStatus();
+
+      // Assert
+      expect(status).toMatchObject({ ok: true, active: false });
+    });
+
+    test("a new tour elsewhere leaves it running", async () => {
+      // Arrange
+      const { touring } = await openProject();
+      const other = `${TEST_DIR}-ws-b`;
+      await openWindow(other);
+      await getWalkthroughStatus();
+
+      // Act
+      await startWalkthrough(tourOf(`${other}/one.ts`, `${other}/two.ts`));
+
+      // Assert
+      expect(touring.tour.running).toBe(true);
+    });
+
+    test("clearing reaches every window of the project", async () => {
+      // Arrange
+      const { touring, usedLast } = await openProject();
+
+      // Act
+      const result = await clearExplanations();
+
+      // Assert
+      expect(result.ok).toBe(true);
+      expect(touring.requests).toEqual(["/clear"]);
+      expect(usedLast.requests).toEqual(["/clear"]);
+    });
+  });
+
   test("clears bubbles once in every window that showed something", async () => {
     // Arrange
     const workspaceA = `${TEST_DIR}-ws-a`;
@@ -759,7 +896,7 @@ describe("finding the editor window", () => {
     await clearExplanations();
 
     // Assert
-    expect(windowA.requests).toEqual(["/explain", "/clear"]);
+    expect(windowA.requests).toEqual(["/explain", "/quiet", "/clear"]);
     expect(windowB.requests).toEqual(["/explain", "/clear", "/clear"]);
   });
 

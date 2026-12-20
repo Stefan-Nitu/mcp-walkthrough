@@ -75,12 +75,14 @@ type BridgeResult = Record<string, unknown>;
 
 export let bridgeAvailable: boolean | null = null;
 let tourSocket: string | null = null;
+let readingSocket: string | null = null; // the window that last read something out
 let shownSockets: string[] = []; // windows shown in since the last clear, latest first
 let rootDirs: string[] = [];
 
 export function resetBridgeState(): void {
   bridgeAvailable = null;
   tourSocket = null;
+  readingSocket = null;
   shownSockets = [];
   rootDirs = [];
 }
@@ -208,6 +210,14 @@ async function replaceTour(socketPath: string): Promise<void> {
   await requestSocket(previous, "/walkthrough/navigate", body);
 }
 
+// Two windows would read over each other, so the other one is told to be quiet.
+async function readOnlyIn(socketPath: string): Promise<void> {
+  const previous = readingSocket;
+  readingSocket = socketPath;
+  if (!previous || previous === socketPath) return;
+  await requestSocket(previous, "/quiet", "{}");
+}
+
 async function socketRequest(
   endpoint: string,
   data: Record<string, unknown> = {},
@@ -230,6 +240,8 @@ async function socketRequest(
       const others = shownSockets.filter((path) => path !== socketPath);
       shownSockets = [socketPath, ...others];
       if (endpoint === "/walkthrough") await replaceTour(socketPath);
+      const isRead = endpoint === "/walkthrough" || endpoint === "/explain";
+      if (isRead) await readOnlyIn(socketPath);
     }
     return result;
   }
@@ -259,17 +271,29 @@ async function socketRequest(
   };
 }
 
+// A tour can come from another session, or from this server before a restart.
+// Its window need not be the one used last, so they are all asked.
+async function findTour(): Promise<string | null> {
+  for (const socketPath of findSockets("/walkthrough/status", []).candidates) {
+    const status = await requestSocket(socketPath, "/walkthrough/status", "{}");
+    if (status?.active) return socketPath;
+  }
+  return null;
+}
+
 // Any other window would report on, or stop, a tour that isn't this one.
 async function tourRequest(
   endpoint: string,
   data: Record<string, unknown> = {},
 ): Promise<BridgeResult> {
-  const asked = tourSocket;
+  const asked = tourSocket ?? (await findTour());
   if (!asked) return socketRequest(endpoint, data);
   const result = await requestSocket(asked, endpoint, JSON.stringify(data));
   const ended = !result || result.stopped || result.active === false;
   // A new tour may have started in another window in the meantime.
   if (ended && tourSocket === asked) tourSocket = null;
+  const goesOn = endpoint === "/walkthrough/navigate" && result?.active;
+  if (goesOn && !result.paused) await readOnlyIn(asked);
   return (
     result ?? {
       ok: false,
@@ -342,17 +366,14 @@ export async function showExplanation(
 }
 
 export async function clearExplanations(): Promise<BridgeResult> {
+  const windows = new Set(findSockets("/clear", []).candidates);
   // A running tour opens new bubbles after a clear, so its window stays included.
-  if (tourSocket && !shownSockets.includes(tourSocket)) {
-    shownSockets.push(tourSocket);
-  }
-  shownSockets = shownSockets.filter((path) => existsSync(path));
-  const earlier = shownSockets.splice(1);
-  const [result] = await Promise.all([
-    socketRequest("/clear"),
-    ...earlier.map((path) => requestSocket(path, "/clear", "{}")),
-  ]);
-  return result;
+  if (tourSocket) windows.add(tourSocket);
+  shownSockets = shownSockets.filter((path) => existsSync(path)).slice(0, 1);
+  const results = await Promise.all(
+    [...windows].map((path) => requestSocket(path, "/clear", "{}")),
+  );
+  return results.find((result) => result?.ok) ?? socketRequest("/clear");
 }
 
 export interface WalkthroughHighlight {

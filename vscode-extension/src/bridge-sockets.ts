@@ -1,9 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  existsSync,
+  lstatSync,
   readdirSync,
-  rmSync,
-  statSync,
+  readlinkSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
 } from "node:fs";
 import * as http from "node:http";
@@ -18,6 +20,10 @@ function folderId(folder: string): string {
   return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
 }
 
+function pathFor(id: string): string {
+  return join(SOCKET_DIR, `${SOCKET_PREFIX}${id}.sock`);
+}
+
 export interface BridgeSocket {
   path: string;
   linkFolders(folders: string[]): void;
@@ -25,83 +31,84 @@ export interface BridgeSocket {
   close(): void;
 }
 
-// A window listens on one socket, named after its first folder, with a number
-// added if other windows already have that name. Its other folders get links to
-// the socket, named after both, so the MCP server finds the window from any of
-// them and windows that share a folder don't compete for its name.
+// Every window listens on a socket of its own, so windows with the same folder
+// don't compete for a name, and closing one never cuts off another. The MCP
+// server finds it through links, one for each of the window's folders.
 export async function openBridgeSocket(
-  firstFolder: string,
   onRequest: http.RequestListener,
 ): Promise<BridgeSocket> {
-  let id = folderId(firstFolder);
-  let server = await listen(socketPath(id), onRequest);
-  for (let number = 2; !server; number++) {
-    id = `${folderId(firstFolder)}-${number}`;
-    server = await listen(socketPath(id), onRequest);
-  }
-  const path = socketPath(id);
-  const listening = server;
+  await removeLeftovers();
+  const id = randomUUID();
+  const path = pathFor(id);
+  const server = await listen(path, onRequest);
   setLastUsed(0); // opening a window in the background isn't using it
+  let links: string[] = [];
 
   function linkFolders(folders: string[]) {
-    const suffix = `-in-${id}.sock`;
-    // Going by name also removes links that a crash left behind.
-    for (const name of readdirSync(SOCKET_DIR)) {
-      if (name.startsWith(SOCKET_PREFIX) && name.endsWith(suffix)) {
-        rmSync(join(SOCKET_DIR, name), { force: true });
-      }
-    }
-    for (const folder of folders.map(folderId)) {
-      if (folder === id) continue; // the socket itself has this name
-      symlinkSync(path, join(SOCKET_DIR, `${SOCKET_PREFIX}${folder}${suffix}`));
-    }
+    for (const link of links) removeOwn(link);
+    links = folders.map((folder) => pathFor(`${folderId(folder)}-in-${id}`));
+    for (const link of links) symlinkSync(path, link);
+    if (folders[0]) linkForOldServers(folders[0]);
+  }
+
+  // Servers up to 0.4.0 only look for the plain name of a window's first folder.
+  function linkForOldServers(folder: string) {
+    const link = pathFor(folderId(folder));
+    if (existsSync(link)) return; // it leads to another window
+    attempt(() => unlinkSync(link)); // it can still be there, leading nowhere
+    attempt(() => symlinkSync(path, link));
+    links.push(link);
+  }
+
+  // Another window can have taken over the plain name in the meantime.
+  function removeOwn(link: string) {
+    attempt(() => {
+      if (readlinkSync(link) === path) unlinkSync(link);
+    });
   }
 
   // The MCP server first tries the window whose socket was modified last.
   function setLastUsed(time: Date | number) {
-    try {
-      utimesSync(path, time, time);
-    } catch {} // removed from /tmp while the window was open
+    attempt(() => utimesSync(path, time, time));
   }
 
-  function markUsed() {
-    setLastUsed(new Date());
-  }
-
-  function close() {
-    linkFolders([]);
-    listening.close();
-  }
-
-  return { path, linkFolders, markUsed, close };
+  return {
+    path,
+    linkFolders,
+    markUsed: () => setLastUsed(new Date()),
+    close() {
+      linkFolders([]);
+      server.close();
+    },
+  };
 }
 
-function socketPath(id: string): string {
-  return join(SOCKET_DIR, `${SOCKET_PREFIX}${id}.sock`);
+// For files in /tmp, which others can change or remove at any time.
+function attempt(change: () => void): void {
+  try {
+    change();
+  } catch {}
 }
 
-// Resolves null when another window is listening there.
-async function listen(
-  path: string,
-  onRequest: http.RequestListener,
-): Promise<http.Server | null> {
-  while (true) {
-    try {
-      return await tryListen(path, onRequest);
-    } catch (err) {
-      // Two windows binding at the same moment can also get EEXIST.
-      const { code } = err as NodeJS.ErrnoException;
-      if (code !== "EADDRINUSE" && code !== "EEXIST") throw err;
-    }
-    const checked = createdAt(path);
-    if (await isAnswering(path)) return null;
-    // A crashed window leaves its socket file behind, which blocks listening.
-    // If the file changed since the check, another window has just replaced it.
-    if (createdAt(path) === checked) rmSync(path, { force: true });
-  }
+// Crashed windows leave their socket and links behind. Nothing answers on a
+// socket that is still being opened either, so new files are left alone.
+async function removeLeftovers(): Promise<void> {
+  const files = readdirSync(SOCKET_DIR).filter(
+    (name) => name.startsWith(SOCKET_PREFIX) && name.endsWith(".sock"),
+  );
+  await Promise.all(
+    files.map(async (name) => {
+      const path = join(SOCKET_DIR, name);
+      if (await isAnswering(path)) return;
+      attempt(() => {
+        const age = Date.now() - lstatSync(path).ctimeMs;
+        if (age > 10_000) unlinkSync(path);
+      });
+    }),
+  );
 }
 
-function tryListen(
+function listen(
   path: string,
   onRequest: http.RequestListener,
 ): Promise<http.Server> {
@@ -110,10 +117,6 @@ function tryListen(
     server.on("error", reject);
     server.listen(path, () => resolve(server));
   });
-}
-
-function createdAt(path: string): number | undefined {
-  return statSync(path, { throwIfNoEntry: false })?.ctimeMs;
 }
 
 function isAnswering(path: string): Promise<boolean> {

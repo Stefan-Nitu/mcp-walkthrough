@@ -294,6 +294,50 @@ describe("extension", () => {
     expect(voice.heard).toEqual(["One."]);
   });
 
+  test("pauses its tour when told to be quiet", async () => {
+    // Arrange
+    const voice = fakeVoice();
+    editor.voiceEnabled = true;
+    await openWindow([APP]);
+    const file = `${APP}/index.ts`;
+    const steps = ["One.", "Two."].map((explanation) => ({
+      file,
+      line: 1,
+      explanation,
+    }));
+    await send("/walkthrough", { steps });
+    while (voice.heard.length === 0) await Bun.sleep(1);
+
+    // Act
+    await send("/quiet");
+    voice.finish[0]?.();
+    await Bun.sleep(20);
+
+    // Assert
+    expect(voice.heard).toEqual(["One."]);
+    expect(await send("/walkthrough/status")).toMatchObject({
+      active: true,
+      paused: true,
+      currentStep: 0,
+    });
+  });
+
+  test("reads no further highlights of an explanation after being told to be quiet", async () => {
+    // Arrange
+    const voice = fakeVoice();
+    editor.voiceEnabled = true;
+    await openWindow([APP]);
+    await explain("One.", "Two.");
+
+    // Act
+    await send("/quiet");
+    voice.finish[0]?.();
+    await Bun.sleep(20);
+
+    // Assert
+    expect(voice.heard).toEqual(["One."]);
+  });
+
   test("reads only the newest explanation", async () => {
     // Arrange
     const voice = fakeVoice();
@@ -341,9 +385,16 @@ describe("tour playback", () => {
       openFile = resolve;
     });
     const bubbles = {
+      text: "",
       show: (file: string) => (file === "slow.ts" ? opening : undefined),
-      updateBubble() {},
+      updateBubble(text: string) {
+        bubbles.text = text;
+      },
       clearSelection() {},
+      clear() {
+        bubbles.text = "cleared";
+      },
+      highlight() {},
     };
     const tour = createWalkthrough(
       { subscriptions: [] },
@@ -356,7 +407,7 @@ describe("tour playback", () => {
       { file: "next.ts", line: 1, explanation: "Second." },
     ]);
     await Bun.sleep(0); // the first step starts opening
-    return { tour, openFile };
+    return { tour, openFile, bubbles };
   }
 
   test("doesn't read out a step that was left while its file was opening", async () => {
@@ -412,12 +463,12 @@ describe("tour playback", () => {
     // The first step has been read out, and the tour is waiting to move on.
     async function finishFirstStep(settings = config) {
       const voice = fakeVoice();
-      const { tour, openFile } = await startTour(settings);
+      const { tour, openFile, bubbles } = await startTour(settings);
       openFile();
       await Bun.sleep(0);
       voice.finish[0]?.();
       await Bun.sleep(20);
-      return { voice, tour };
+      return { voice, tour, bubbles };
     }
 
     test("waits after a step before moving on", async () => {
@@ -431,19 +482,88 @@ describe("tour playback", () => {
       expect(voice.heard).toEqual(["First.", "Second."]);
     });
 
-    test("moves on at once when told to", async () => {
+    // biome-ignore lint/suspicious/noExplicitAny: loaded by path, so untyped
+    const controls: Record<string, (tour: any) => void> = {
+      next: (tour) => tour.next(),
+      prev: (tour) => tour.prev(),
+      goto: (tour) => tour.goto(1),
+      start: (tour) =>
+        tour.start([{ file: "next.ts", line: 1, explanation: "Another." }]),
+    };
+    const heardAfter: Record<string, string> = {
+      next: "Second.",
+      prev: "First.",
+      goto: "Second.",
+      start: "Another.",
+    };
+    for (const [name, press] of Object.entries(controls)) {
+      test(`doesn't keep ${name} waiting`, async () => {
+        // Arrange
+        const { voice, tour } = await finishFirstStep({
+          ...config,
+          autoplayDelay: 60_000,
+        });
+
+        // Act
+        press(tour);
+        await Bun.sleep(20);
+
+        // Assert
+        expect(voice.heard).toEqual(["First.", heardAfter[name] ?? ""]);
+      });
+    }
+
+    test("doesn't keep pause or stop waiting", async () => {
       // Arrange
-      const { voice, tour } = await finishFirstStep({
+      const { tour, bubbles } = await finishFirstStep({
         ...config,
         autoplayDelay: 60_000,
       });
 
       // Act
-      tour.next();
+      tour.pause();
+      await Bun.sleep(20);
+      const whenPaused = bubbles.text;
+      tour.resume();
+      await Bun.sleep(20);
+      tour.stop();
       await Bun.sleep(20);
 
       // Assert
-      expect(voice.heard).toEqual(["First.", "Second."]);
+      expect(whenPaused).toContain("Resume");
+      expect(bubbles.text).toBe("cleared");
+    });
+
+    test("only waits at the end of a step", async () => {
+      // Arrange
+      const voice = fakeVoice();
+      const { tour, openFile } = await startTour({
+        ...config,
+        autoplayDelay: 60_000,
+      });
+
+      // Act
+      tour.start([
+        {
+          file: "next.ts",
+          line: 1,
+          endLine: 9,
+          explanation: "Intro.",
+          highlights: [
+            { line: 1, narration: "One." },
+            { line: 2, narration: "Two." },
+          ],
+        },
+      ]);
+      openFile();
+      for (let line = 0; line < 2; line++) {
+        while (voice.finish.length <= line) await Bun.sleep(1);
+        voice.finish[line]?.();
+      }
+      await Bun.sleep(20);
+
+      // Assert
+      expect(voice.heard).toEqual(["Intro.", "One.", "Two."]);
     });
 
     test("stays put when paused while waiting", async () => {

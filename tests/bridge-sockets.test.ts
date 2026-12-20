@@ -1,8 +1,18 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { readdirSync, renameSync } from "node:fs";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import {
+  existsSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import * as http from "node:http";
 import { basename, join } from "node:path";
-import { allBridgeSockets, socketCandidates } from "../src/socket";
+import {
+  allBridgeSockets,
+  socketCandidates,
+  socketPathForDir,
+} from "../src/socket";
 import {
   type BridgeSocket,
   openBridgeSocket,
@@ -11,25 +21,44 @@ import {
 const FOLDER_A = `/walkthrough-test-${process.pid}/a`;
 const FOLDER_B = `/walkthrough-test-${process.pid}/b`;
 
-const windows: BridgeSocket[] = [];
+const windows: { close(): void }[] = [];
 
 async function openWindow(name: string, folders: string[]) {
-  const window = await openBridgeSocket(folders[0] ?? "", (_req, res) =>
-    res.end(name),
-  );
+  const window = await openBridgeSocket((_req, res) => res.end(name));
   windows.push(window);
   window.linkFolders(folders);
+  return window;
+}
+
+// Up to 0.4.0, a window listened on its first folder's plain name, and deleted
+// whatever had that name when it closed, even if it had failed to listen.
+async function openOldWindow(name: string, folder: string) {
+  const path = socketPathForDir(folder);
+  const server = http.createServer((_req, res) => res.end(name));
+  await new Promise<void>((resolve) => {
+    server.on("error", () => resolve());
+    server.listen(path, resolve);
+  });
+  const window = {
+    close() {
+      server.close();
+      rmSync(path, { force: true });
+    },
+  };
+  windows.push(window);
   return window;
 }
 
 // Looks for a window the way the MCP server does, so these tests also fail if
 // the two sides stop agreeing on where to look.
 async function whoAnswersFor(folder: string): Promise<string> {
-  for (const socketPath of socketCandidates([folder])) {
-    const name = await ask(socketPath);
-    if (name) return name;
-  }
-  return "nobody";
+  const [first = "nobody"] = await allWhoAnswerFor(folder);
+  return first;
+}
+
+async function allWhoAnswerFor(folder: string): Promise<string[]> {
+  const names = await Promise.all(socketCandidates([folder]).map(ask));
+  return names.filter((name) => name !== null);
 }
 
 function ask(socketPath: string): Promise<string | null> {
@@ -47,24 +76,29 @@ function ask(socketPath: string): Promise<string | null> {
 }
 
 function filesOf(window: BridgeSocket): string[] {
-  const socket = basename(window.path);
-  const linkEnd = socket.replace("walkthrough-bridge-", "-in-");
+  const id = basename(window.path, ".sock").replace("walkthrough-bridge-", "");
   return readdirSync("/tmp")
-    .filter((name) => name === socket || name.endsWith(linkEnd))
+    .filter((name) => name.includes(id))
     .map((name) => join("/tmp", name));
 }
 
 // Closing cleans up, so the files are moved out of its way and back. What is
 // left is what a crash leaves: files that nothing listens on.
-function crash(window: BridgeSocket) {
+function crash(window: BridgeSocket): string[] {
   const files = filesOf(window);
   for (const file of files) renameSync(file, `${file}.moved`);
   window.close();
   for (const file of files) renameSync(`${file}.moved`, file);
+  leftovers.push(...files);
+  return files;
 }
 
+const leftovers: string[] = [];
+
 afterEach(() => {
+  setSystemTime();
   for (const window of windows.splice(0)) window.close();
+  for (const file of leftovers.splice(0)) rmSync(file, { force: true });
 });
 
 describe("BridgeSocket", () => {
@@ -77,14 +111,17 @@ describe("BridgeSocket", () => {
     expect(await whoAnswersFor(FOLDER_B)).toBe("window");
   });
 
-  test("counts as one window however many folders it has", async () => {
+  test("is one window however many folders it has", async () => {
     // Act
     const window = await openWindow("window", [FOLDER_A, FOLDER_B]);
 
     // Assert
-    const files = filesOf(window);
-    const counted = allBridgeSockets().filter((path) => files.includes(path));
-    expect(counted).toEqual([window.path]);
+    expect(socketCandidates([FOLDER_A, FOLDER_B])).toEqual([window.path]);
+    expect(allBridgeSockets()).toContain(window.path);
+    const links = filesOf(window).filter((file) => file !== window.path);
+    for (const link of [...links, socketPathForDir(FOLDER_A)]) {
+      expect(allBridgeSockets()).not.toContain(link);
+    }
   });
 
   test("leaves no files behind when closed", async () => {
@@ -96,6 +133,7 @@ describe("BridgeSocket", () => {
 
     // Assert
     expect(filesOf(window)).toEqual([]);
+    expect(existsSync(socketPathForDir(FOLDER_A))).toBe(false);
   });
 
   describe("when the workspace folders change", () => {
@@ -124,26 +162,27 @@ describe("BridgeSocket", () => {
     });
   });
 
-  describe("when two windows have the same folder open", () => {
+  describe("when several windows have the same folder open", () => {
     const layouts = {
       "as the first folder of both": [[FOLDER_B], [FOLDER_B, FOLDER_A]],
       "as the first folder of one": [[FOLDER_B], [FOLDER_A, FOLDER_B]],
     };
     for (const [layout, [one = [], two = []]] of Object.entries(layouts)) {
-      test(`the one used last answers (${layout})`, async () => {
+      test(`the one used last comes first (${layout})`, async () => {
         // Arrange
         const first = await openWindow("one", one);
         const second = await openWindow("two", two);
 
         // Act
         second.markUsed();
-        const afterUsingTwo = await whoAnswersFor(FOLDER_B);
+        const afterUsingTwo = await allWhoAnswerFor(FOLDER_B);
         await Bun.sleep(2); // a later moment, as file times have limits
         first.markUsed();
-        const afterUsingOne = await whoAnswersFor(FOLDER_B);
+        const afterUsingOne = await allWhoAnswerFor(FOLDER_B);
 
         // Assert
-        expect([afterUsingTwo, afterUsingOne]).toEqual(["two", "one"]);
+        expect(afterUsingTwo).toEqual(["two", "one"]);
+        expect(afterUsingOne).toEqual(["one", "two"]);
       });
 
       test(`one that was only opened doesn't count as used (${layout})`, async () => {
@@ -159,50 +198,40 @@ describe("BridgeSocket", () => {
         expect(await whoAnswersFor(FOLDER_B)).toBe("one");
       });
 
-      test(`whichever is left answers (${layout})`, async () => {
+      test(`closing one leaves the other (${layout})`, async () => {
         // Arrange
         const first = await openWindow("one", one);
         const second = await openWindow("two", two);
 
         // Act
         second.close();
-        const afterClosingTwo = await whoAnswersFor(FOLDER_B);
+        const afterClosingTwo = await allWhoAnswerFor(FOLDER_B);
         await openWindow("two again", two);
         first.close();
-        const afterClosingOne = await whoAnswersFor(FOLDER_B);
+        const afterClosingOne = await allWhoAnswerFor(FOLDER_B);
 
         // Assert
-        expect(afterClosingTwo).toBe("one");
-        expect(afterClosingOne).toBe("two again");
+        expect(afterClosingTwo).toEqual(["one"]);
+        expect(afterClosingOne).toEqual(["two again"]);
       });
     }
 
-    test("the names they need are used again after a crash", async () => {
-      // Arrange
-      await openWindow("one", [FOLDER_A]);
-      const crashed = await openWindow("two", [FOLDER_A, FOLDER_B]);
-      crash(crashed);
-
+    test("all can be reached when they start together", async () => {
       // Act
-      const reopened = await openWindow("two again", [FOLDER_A, FOLDER_B]);
+      await Promise.all([
+        openWindow("one", [FOLDER_A]),
+        openWindow("two", [FOLDER_A]),
+        openWindow("three", [FOLDER_A]),
+      ]);
 
       // Assert
-      expect(reopened.path).toBe(crashed.path);
-      expect(await whoAnswersFor(FOLDER_B)).toBe("two again");
-    });
-
-    test("a window is still found from a folder that only it has", async () => {
-      // Act
-      await openWindow("only a", [FOLDER_A]);
-      await openWindow("a and b", [FOLDER_A, FOLDER_B]);
-
-      // Assert
-      expect(await whoAnswersFor(FOLDER_B)).toBe("a and b");
+      const answers = await allWhoAnswerFor(FOLDER_A);
+      expect(answers.sort()).toEqual(["one", "three", "two"]);
     });
   });
 
-  describe("when its first folder's socket already exists", () => {
-    test("replaces one that a crashed window left behind", async () => {
+  describe("after a crash", () => {
+    test("a reopened window answers", async () => {
       // Arrange
       crash(await openWindow("crashed", [FOLDER_A, FOLDER_B]));
 
@@ -210,38 +239,75 @@ describe("BridgeSocket", () => {
       await openWindow("reopened", [FOLDER_A, FOLDER_B]);
 
       // Assert
-      expect(await whoAnswersFor(FOLDER_A)).toBe("reopened");
-      expect(await whoAnswersFor(FOLDER_B)).toBe("reopened");
+      expect(await allWhoAnswerFor(FOLDER_A)).toEqual(["reopened"]);
+      expect(await allWhoAnswerFor(FOLDER_B)).toEqual(["reopened"]);
     });
 
-    test("forgets a crashed window's folders that are no longer open", async () => {
+    test("the next window to open clears away what was left", async () => {
       // Arrange
-      crash(await openWindow("crashed", [FOLDER_A, FOLDER_B]));
+      const left = crash(await openWindow("crashed", [FOLDER_A, FOLDER_B]));
+      const running = await openWindow("running", [FOLDER_A]);
+      setSystemTime(Date.now() + 60_000);
 
       // Act
-      await openWindow("reopened", [FOLDER_A]);
+      await openWindow("next", [FOLDER_B]);
 
       // Assert
-      expect(await whoAnswersFor(FOLDER_B)).toBe("nobody");
+      expect(left.filter((file) => existsSync(file))).toEqual([]);
+      expect(filesOf(running)).toHaveLength(2);
     });
 
-    for (const start of ["fresh", "after a crash"]) {
-      test(`lets two windows starting together both be reached (${start})`, async () => {
-        // Arrange
-        if (start === "after a crash") {
-          crash(await openWindow("crashed", [FOLDER_A]));
-        }
+    test("something this new is left alone, as its window may still be opening", async () => {
+      // Arrange
+      const opening = `/tmp/walkthrough-bridge-opening-${process.pid}.sock`;
+      writeFileSync(opening, "");
+      leftovers.push(opening);
 
-        // Act
-        const opened = await Promise.all([
-          openWindow("one", [FOLDER_A]),
-          openWindow("two", [FOLDER_A]),
-        ]);
+      // Act
+      await openWindow("next", [FOLDER_A]);
 
-        // Assert
-        const answers = await Promise.all(opened.map(({ path }) => ask(path)));
-        expect(answers).toEqual(["one", "two"]);
-      });
-    }
+      // Assert
+      expect(existsSync(opening)).toBe(true);
+    });
+  });
+
+  describe("alongside version 0.4.0", () => {
+    test("an old server finds it by its first folder", async () => {
+      // Act
+      await openWindow("new", [FOLDER_A, FOLDER_B]);
+
+      // Assert
+      expect(await ask(socketPathForDir(FOLDER_A))).toBe("new");
+    });
+
+    test("stays reachable however often an old window opens and closes", async () => {
+      // Arrange
+      await openWindow("new", [FOLDER_A]);
+
+      // Act
+      const old = await openOldWindow("old", FOLDER_A);
+      old.close();
+      const oldAgain = await openOldWindow("old again", FOLDER_A);
+      const together = await allWhoAnswerFor(FOLDER_A);
+      oldAgain.close();
+
+      // Assert
+      expect(together.sort()).toEqual(["new", "old again"]);
+      expect(await allWhoAnswerFor(FOLDER_A)).toEqual(["new"]);
+    });
+
+    test("doesn't cut off an old window when it closes", async () => {
+      // Arrange
+      const window = await openWindow("new", [FOLDER_A]);
+      const old = await openOldWindow("old", FOLDER_A);
+      old.close(); // takes the new window's link with it
+      await openOldWindow("old again", FOLDER_A);
+
+      // Act
+      window.close();
+
+      // Assert
+      expect(await allWhoAnswerFor(FOLDER_A)).toEqual(["old again"]);
+    });
   });
 });

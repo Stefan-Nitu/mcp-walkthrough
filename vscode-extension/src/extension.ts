@@ -26,8 +26,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   const folders = () =>
     (vscode.workspace.workspaceFolders ?? []).map(({ uri }) => uri.fsPath);
-  const [firstFolder] = folders();
-  if (!firstFolder) {
+  if (folders().length === 0) {
     vscode.window.showWarningMessage(
       "Walkthrough bridge: no workspace folder open",
     );
@@ -94,6 +93,11 @@ export function activate(context: vscode.ExtensionContext) {
           data.line as number,
           data.endLine as number | undefined,
         );
+        return { ok: true };
+
+      case "/quiet":
+        walkthrough.pause();
+        stopSpeaking(); // for an explanation
         return { ok: true };
 
       case "/clear":
@@ -175,7 +179,7 @@ export function activate(context: vscode.ExtensionContext) {
     },
   });
 
-  openBridgeSocket(firstFolder, onRequest)
+  openBridgeSocket(onRequest)
     .then((opened) => {
       // The window can close before its socket is open.
       if (closed) {
