@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
+import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -22,6 +23,7 @@ import { openBridgeSocket } from "../vscode-extension/src/bridge-sockets";
 
 const TEST_DIR = `/tmp/walkthrough-bridge-test-${process.pid}`;
 const SOCKET_PATH = socketPathForDir(TEST_DIR);
+const FILE = `${TEST_DIR}/test.ts`;
 
 let testServer: http.Server;
 let lastRequest: { url: string; body: Record<string, unknown> } | null = null;
@@ -131,10 +133,10 @@ describe("bridge unavailable", () => {
 
     // Act
     const results = await Promise.all([
-      openFile("/test.ts", 1),
-      showExplanation("/test.ts", 1, 5, "explanation"),
+      openFile(FILE, 1),
+      showExplanation(FILE, 1, 5, "explanation"),
       clearExplanations(),
-      startWalkthrough([{ file: "/test.ts", line: 1, explanation: "test" }]),
+      startWalkthrough([{ file: FILE, line: 1, explanation: "test" }]),
       navigateWalkthrough("next"),
       getWalkthroughStatus(),
       getSelection(),
@@ -155,13 +157,13 @@ describe("bridge unavailable", () => {
     // Arrange - bridge down
     await stopTestServer();
     _setSocketPath("/tmp/nonexistent-socket.sock");
-    await openFile("/test.ts", 1);
+    await openFile(FILE, 1);
 
     // Act - bridge comes back
     await startTestServer();
     _setSocketPath(SOCKET_PATH);
     serverResponse = { ok: true };
-    const result = await openFile("/test.ts", 1);
+    const result = await openFile(FILE, 1);
 
     // Assert
     expect(result.ok).toBe(true);
@@ -174,13 +176,13 @@ describe("bridge available", () => {
     serverResponse = { ok: true };
 
     // Act
-    const result = await openFile("/src/index.ts", 10, 20);
+    const result = await openFile(FILE, 10, 20);
 
     // Assert
     expect(result).toEqual({ ok: true });
     expect(lastRequest?.url).toBe("/open");
     expect(lastRequest?.body).toEqual({
-      file: "/src/index.ts",
+      file: FILE,
       line: 10,
       endLine: 20,
     });
@@ -192,7 +194,7 @@ describe("bridge available", () => {
 
     // Act
     const result = await showExplanation(
-      "/src/index.ts",
+      FILE,
       5,
       10,
       "## Explanation",
@@ -210,9 +212,9 @@ describe("bridge available", () => {
     // Arrange
     serverResponse = { active: true, currentStep: 0, totalSteps: 2 };
     const steps = [
-      { file: "/a.ts", line: 1, explanation: "First" },
+      { file: `${TEST_DIR}/a.ts`, line: 1, explanation: "First" },
       {
-        file: "/b.ts",
+        file: `${TEST_DIR}/b.ts`,
         line: 5,
         endLine: 10,
         explanation: "Second",
@@ -289,7 +291,7 @@ describe("bridge connection loss and recovery", () => {
     // Act - bridge goes down
     await stopTestServer();
     _setSocketPath("/tmp/nonexistent-socket.sock");
-    const failResult = await openFile("/test.ts", 1);
+    const failResult = await openFile(FILE, 1);
 
     // Assert - fails
     expect(failResult.ok).toBe(false);
@@ -298,7 +300,7 @@ describe("bridge connection loss and recovery", () => {
     await startTestServer();
     _setSocketPath(SOCKET_PATH);
     serverResponse = { ok: true };
-    const successResult = await openFile("/test.ts", 1);
+    const successResult = await openFile(FILE, 1);
 
     // Assert - recovers
     expect(successResult.ok).toBe(true);
@@ -312,14 +314,14 @@ describe("finding the editor window", () => {
     close(): Promise<void>;
   }
 
-  const windows: FakeWindow[] = [];
+  const windows: { close(): Promise<void> }[] = [];
   const plantedFiles: string[] = [];
 
   // Listens the way the extension does, and names its first folder in every
   // reply, so a test can tell which window answered.
   async function openWindow(
     workspace: string,
-    ...otherFolders: string[]
+    { selection = true, otherFolders = [] as string[] } = {},
   ): Promise<FakeWindow> {
     const requests: string[] = [];
     const tour = { running: false };
@@ -327,10 +329,20 @@ describe("finding the editor window", () => {
       let body = "";
       for await (const chunk of req) body += chunk;
       requests.push(req.url || "");
+      const reply: Record<string, unknown> = { ok: true, window: workspace };
       if (req.url === "/walkthrough") tour.running = true;
-      if (JSON.parse(body).action === "stop") tour.running = false;
+      if (JSON.parse(body).action === "stop") {
+        tour.running = false;
+        reply.stopped = true;
+      } else if (req.url?.startsWith("/walkthrough")) {
+        reply.active = tour.running;
+      }
+      if (req.url === "/selection" && !selection) {
+        reply.ok = false;
+        reply.error = "No selection";
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, window: workspace }));
+      res.end(JSON.stringify(reply));
     });
     socket.linkFolders(otherFolders);
     const window: FakeWindow = {
@@ -340,6 +352,28 @@ describe("finding the editor window", () => {
     };
     windows.push(window);
     return window;
+  }
+
+  // A window whose replies are written by hand, to send broken ones or none.
+  function openRawWindow(
+    workspace: string,
+    onRequest: (socket: net.Socket) => void,
+  ): Promise<void> {
+    const socketPath = socketPathForDir(workspace);
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => onRequest(socket));
+    });
+    windows.push({
+      close: () =>
+        new Promise((done) => {
+          server.close(() => {
+            rmSync(socketPath, { force: true });
+            done();
+          });
+        }),
+    });
+    return new Promise((resolve) => server.listen(socketPath, resolve));
   }
 
   function tourOf(...files: string[]) {
@@ -475,7 +509,7 @@ describe("finding the editor window", () => {
     // Arrange
     const folderA = `${TEST_DIR}-ws-a`;
     const folderB = `${TEST_DIR}-ws-b`;
-    await openWindow(folderA, folderB);
+    await openWindow(folderA, { otherFolders: [folderB] });
     const onlyB = await openWindow(folderB);
 
     // Act
@@ -492,7 +526,7 @@ describe("finding the editor window", () => {
     // Arrange
     const folderA = `${TEST_DIR}-ws-a`;
     const folderB = `${TEST_DIR}-ws-b`;
-    const { tour } = await openWindow(folderA, folderB);
+    const { tour } = await openWindow(folderA, { otherFolders: [folderB] });
     await startWalkthrough(tourOf(`${folderA}/one.ts`, `${folderA}/two.ts`));
 
     // Act
@@ -500,6 +534,50 @@ describe("finding the editor window", () => {
 
     // Assert
     expect(tour.running).toBe(true);
+  });
+
+  test("leaves one tour running, and within reach, when two start at the same time", async () => {
+    // Arrange
+    const workspaceA = `${TEST_DIR}-ws-a`;
+    const workspaceB = `${TEST_DIR}-ws-b`;
+    const { tour: tourA } = await openWindow(workspaceA);
+    const { tour: tourB } = await openWindow(workspaceB);
+
+    // Act
+    await Promise.all([
+      startWalkthrough(tourOf(`${workspaceA}/one.ts`, `${workspaceA}/two.ts`)),
+      startWalkthrough(tourOf(`${workspaceB}/one.ts`, `${workspaceB}/two.ts`)),
+    ]);
+    const running = [tourA.running, tourB.running].filter(Boolean).length;
+    await navigateWalkthrough("stop");
+
+    // Assert
+    expect(running).toBe(1);
+    expect([tourA.running, tourB.running]).toEqual([false, false]);
+  });
+
+  test("leaves the running tour alone when the next one is refused", async () => {
+    // Arrange
+    const workspaceA = `${TEST_DIR}-ws-a`;
+    const workspaceB = `${TEST_DIR}-ws-b`;
+    const windowA = await openWindow(workspaceA);
+    const refusal = JSON.stringify({ error: "File path outside workspace" });
+    await openRawWindow(workspaceB, (socket) => {
+      socket.end(
+        `HTTP/1.1 200 OK\r\nContent-Length: ${refusal.length}\r\n\r\n${refusal}`,
+      );
+    });
+    await startWalkthrough(
+      tourOf(`${workspaceA}/one.ts`, `${workspaceA}/two.ts`),
+    );
+
+    // Act
+    await startWalkthrough(tourOf(`${workspaceB}/one.ts`, "/nowhere/two.ts"));
+    const status = await getWalkthroughStatus();
+
+    // Assert
+    expect(windowA.tour.running).toBe(true);
+    expect(status).toEqual({ ok: true, window: workspaceA, active: true });
   });
 
   test("leaves another window's tour alone once the tour's own window has closed", async () => {
@@ -522,6 +600,119 @@ describe("finding the editor window", () => {
     expect(windowB.requests).toEqual([]);
   });
 
+  test("reports on the project's window again once the closed tour window is forgotten", async () => {
+    // Arrange
+    const project = `${TEST_DIR}-ws-a`;
+    const other = `${TEST_DIR}-ws-b`;
+    await openWindow(project);
+    const tourWindow = await openWindow(other);
+    setRoots([project]);
+    await startWalkthrough(tourOf(`${other}/one.ts`, `${other}/two.ts`));
+    await tourWindow.close();
+
+    // Act
+    const first = await getWalkthroughStatus();
+    const second = await getWalkthroughStatus();
+
+    // Assert
+    expect(first.ok).toBe(false);
+    expect(first.error).toMatch(/No walkthrough is running/);
+    expect(second).toEqual({ ok: true, window: project, active: false });
+  });
+
+  test("leaves a tour that another session started in the same window after its own ended", async () => {
+    // Arrange
+    const workspaceA = `${TEST_DIR}-ws-a`;
+    const workspaceB = `${TEST_DIR}-ws-b`;
+    const windowA = await openWindow(workspaceA);
+    await openWindow(workspaceB);
+    await startWalkthrough(
+      tourOf(`${workspaceA}/one.ts`, `${workspaceA}/two.ts`),
+    );
+    await navigateWalkthrough("stop");
+    windowA.tour.running = true;
+
+    // Act
+    await startWalkthrough(
+      tourOf(`${workspaceB}/one.ts`, `${workspaceB}/two.ts`),
+    );
+
+    // Assert
+    expect(windowA.tour.running).toBe(true);
+  });
+
+  test("leaves the running tour alone when no open window holds the next one's files", async () => {
+    // Arrange
+    const open = `${TEST_DIR}-ws-a`;
+    const crashed = `${TEST_DIR}-ws-stale`;
+    const window = await openWindow(open);
+    plantStaleSocket(crashed);
+    await startWalkthrough(tourOf(`${open}/one.ts`, `${open}/two.ts`));
+
+    // Act
+    const results = [
+      await startWalkthrough(tourOf(`${crashed}/one.ts`, `${crashed}/two.ts`)),
+      await startWalkthrough(tourOf("/nowhere/one.ts", "/nowhere/two.ts")),
+    ];
+
+    // Assert
+    expect(results.map((result) => result.ok)).toEqual([false, false]);
+    expect(window.tour.running).toBe(true);
+    expect(window.requests).toEqual(["/walkthrough"]);
+  });
+
+  test("does not repeat a request in another window when the connection drops", async () => {
+    // Arrange
+    const outer = `${TEST_DIR}-ws-a`;
+    const inner = `${outer}/packages/app`;
+    const window = await openWindow(outer);
+    await openRawWindow(inner, (socket) => socket.destroy());
+
+    // Act
+    const result = await openFile(`${inner}/x.ts`, 1);
+
+    // Assert
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/Could not reach VS Code/);
+    expect(window.requests).toEqual([]);
+  });
+
+  test("keeps a character intact when a reply arrives split in the middle of it", async () => {
+    // Arrange
+    const workspace = `${TEST_DIR}-ws-a`;
+    const body = Buffer.from(JSON.stringify({ ok: true, text: "é" }));
+    const middle = body.indexOf("é") + 1;
+    await openRawWindow(workspace, (socket) => {
+      socket.write(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n`);
+      socket.write(body.subarray(0, middle));
+      setTimeout(() => socket.end(body.subarray(middle)), 20);
+    });
+
+    // Act
+    const result = await openFile(`${workspace}/x.ts`, 1);
+
+    // Assert
+    expect(result.text).toBe("é");
+  });
+
+  test("gives up on a window that never answers", async () => {
+    // Arrange
+    const workspace = `${TEST_DIR}-ws-a`;
+    await openRawWindow(workspace, () => {});
+    const wait = AbortSignal.timeout;
+    const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() =>
+      wait.call(AbortSignal, 20),
+    );
+
+    // Act
+    const result = await openFile(`${workspace}/x.ts`, 1);
+    timeout.mockRestore();
+
+    // Assert
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/Could not reach VS Code/);
+  });
+
   test("reads the selection from the project's window, not the last one shown to", async () => {
     // Arrange
     const project = `${TEST_DIR}-ws-a`;
@@ -538,7 +729,23 @@ describe("finding the editor window", () => {
     expect(result.window).toBe(project);
   });
 
-  test("clears bubbles in every window that showed something", async () => {
+  test("reads the selection from the last window shown to when the project's has none", async () => {
+    // Arrange
+    const project = `${TEST_DIR}-ws-a`;
+    const other = `${TEST_DIR}-ws-b`;
+    await openWindow(project, { selection: false });
+    await openWindow(other);
+    setRoots([project]);
+    await openFile(`${other}/b.ts`, 1);
+
+    // Act
+    const result = await getSelection();
+
+    // Assert
+    expect(result).toEqual({ ok: true, window: other });
+  });
+
+  test("clears bubbles once in every window that showed something", async () => {
     // Arrange
     const workspaceA = `${TEST_DIR}-ws-a`;
     const workspaceB = `${TEST_DIR}-ws-b`;
@@ -549,10 +756,77 @@ describe("finding the editor window", () => {
 
     // Act
     await clearExplanations();
+    await clearExplanations();
 
     // Assert
-    expect(windowA.requests).toContain("/clear");
-    expect(windowB.requests).toContain("/clear");
+    expect(windowA.requests).toEqual(["/explain", "/clear"]);
+    expect(windowB.requests).toEqual(["/explain", "/clear", "/clear"]);
+  });
+
+  test("clears the windows still open after the last one shown in has closed", async () => {
+    // Arrange
+    const workspaceA = `${TEST_DIR}-ws-a`;
+    const workspaceB = `${TEST_DIR}-ws-b`;
+    await openWindow(workspaceA);
+    const windowB = await openWindow(workspaceB);
+    await openFile(`${workspaceA}/a.ts`, 1);
+    await openFile(`${workspaceB}/b.ts`, 1);
+    await windowB.close();
+
+    // Act
+    const cleared = await clearExplanations();
+    const selection = await getSelection();
+
+    // Assert
+    expect(cleared).toEqual({ ok: true, window: workspaceA });
+    expect(selection.window).toBe(workspaceA);
+  });
+
+  test("keeps clearing the tour's window, where the next step opens a new bubble", async () => {
+    // Arrange
+    const workspaceA = `${TEST_DIR}-ws-a`;
+    const workspaceB = `${TEST_DIR}-ws-b`;
+    const windowA = await openWindow(workspaceA);
+    await openWindow(workspaceB);
+    await startWalkthrough(
+      tourOf(`${workspaceA}/one.ts`, `${workspaceA}/two.ts`),
+    );
+    await openFile(`${workspaceB}/b.ts`, 1);
+    await clearExplanations();
+    await navigateWalkthrough("next");
+
+    // Act
+    await clearExplanations();
+
+    // Assert
+    expect(windowA.requests).toEqual([
+      "/walkthrough",
+      "/clear",
+      "/walkthrough/navigate",
+      "/clear",
+    ]);
+  });
+
+  test("clears a window before showing anything new there, even if another is slow", async () => {
+    // Arrange
+    const workspaceA = `${TEST_DIR}-ws-a`;
+    const workspaceB = `${TEST_DIR}-ws-b`;
+    const windowA = await openWindow(workspaceA);
+    await openRawWindow(workspaceB, (socket) => {
+      const reply = 'HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{"ok":true}';
+      setTimeout(() => socket.end(reply), 50);
+    });
+    await showExplanation(`${workspaceA}/a.ts`, 1, 2, "old");
+    await openFile(`${workspaceB}/b.ts`, 1);
+
+    // Act
+    await Promise.all([
+      clearExplanations(),
+      showExplanation(`${workspaceA}/a.ts`, 1, 2, "new"),
+    ]);
+
+    // Assert
+    expect(windowA.requests).toEqual(["/explain", "/clear", "/explain"]);
   });
 
   test("prefers the client's roots over a window that has only answered a ping", async () => {
@@ -619,8 +893,7 @@ describe("finding the editor window", () => {
     // Assert
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/No walkthrough bridge socket found/);
-    expect(result.searched).toContain("/nowhere/project/src");
-    expect(result.searched).toContain(process.cwd());
+    expect(result.searched).toEqual(["/nowhere/project/src"]);
     expect(typeof result.otherSockets).toBe("number");
     expect(result.hint).toMatch(/WALKTHROUGH_WORKSPACE/);
   });
