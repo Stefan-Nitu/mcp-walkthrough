@@ -183,13 +183,13 @@ function requestSocket(
   });
 }
 
-// Two tours would narrate over each other. The old one is stopped first because
-// one window can listen on several sockets, and a stop sent to it afterwards
-// would end the new tour.
-async function stopTourElsewhere(socketPath: string): Promise<void> {
-  if (!tourSocket || tourSocket === socketPath) return;
-  const next = await requestSocket(socketPath, "/ping", "{}");
-  if (next?.ok) await navigateWalkthrough("stop");
+// Two tours would narrate over each other, so one in another window is stopped.
+async function replaceTour(socketPath: string): Promise<void> {
+  const previous = tourSocket;
+  tourSocket = socketPath;
+  if (!previous || previous === socketPath) return;
+  const body = JSON.stringify({ action: "stop" });
+  await requestSocket(previous, "/walkthrough/navigate", body);
 }
 
 async function socketRequest(
@@ -204,7 +204,6 @@ async function socketRequest(
   let noSelection: BridgeResult | null = null;
 
   for (const socketPath of candidates) {
-    if (endpoint === "/walkthrough") await stopTourElsewhere(socketPath);
     const result = await requestSocket(socketPath, endpoint, body);
     if (!result) continue;
     if (endpoint === "/selection" && result.error) {
@@ -214,7 +213,7 @@ async function socketRequest(
     if (files.length > 0 && !result.error) {
       const others = shownSockets.filter((path) => path !== socketPath);
       shownSockets = [socketPath, ...others];
-      if (endpoint === "/walkthrough") tourSocket = socketPath;
+      if (endpoint === "/walkthrough") await replaceTour(socketPath);
     }
     return result;
   }
@@ -249,14 +248,12 @@ async function tourRequest(
   endpoint: string,
   data: Record<string, unknown> = {},
 ): Promise<BridgeResult> {
-  if (!tourSocket) return socketRequest(endpoint, data);
-  const result = await requestSocket(
-    tourSocket,
-    endpoint,
-    JSON.stringify(data),
-  );
+  const asked = tourSocket;
+  if (!asked) return socketRequest(endpoint, data);
+  const result = await requestSocket(asked, endpoint, JSON.stringify(data));
   const ended = !result || result.stopped || result.active === false;
-  if (ended) tourSocket = null;
+  // A new tour may have started in another window in the meantime.
+  if (ended && tourSocket === asked) tourSocket = null;
   return (
     result ?? {
       ok: false,
@@ -329,9 +326,16 @@ export async function showExplanation(
 }
 
 export async function clearExplanations(): Promise<BridgeResult> {
+  // A running tour opens new bubbles after a clear, so its window stays included.
+  if (tourSocket && !shownSockets.includes(tourSocket)) {
+    shownSockets.push(tourSocket);
+  }
+  shownSockets = shownSockets.filter((path) => existsSync(path));
   const earlier = shownSockets.splice(1);
-  const result = await socketRequest("/clear");
-  await Promise.all(earlier.map((path) => requestSocket(path, "/clear", "{}")));
+  const [result] = await Promise.all([
+    socketRequest("/clear"),
+    ...earlier.map((path) => requestSocket(path, "/clear", "{}")),
+  ]);
   return result;
 }
 
