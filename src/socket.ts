@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readlinkSync } from "node:fs";
+import { existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,14 +24,11 @@ export function socketCandidates(startDirs: string[]): string[] {
   for (const start of startDirs) {
     let dir = resolve(start);
     while (true) {
-      for (const socketPath of [
+      const windows = [
         socketPathForDir(dir),
         ...linkedSockets(dir, names),
-      ]) {
-        if (!found.includes(socketPath) && existsSync(socketPath)) {
-          found.push(socketPath);
-        }
-      }
+      ].filter((path) => !found.includes(path) && existsSync(path));
+      found.push(...windows.sort((a, b) => lastUsed(b) - lastUsed(a)));
       const parent = dirname(dir);
       if (parent === dir) break;
       dir = parent;
@@ -52,6 +49,12 @@ function linkedSockets(dir: string, names: string[]): string[] {
       return []; // the window closed meanwhile
     }
   });
+}
+
+// A window touches its socket when it gets the focus, so of the windows that
+// have the same folder open, the one the user was in last can come first.
+function lastUsed(socketPath: string): number {
+  return statSync(socketPath, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 }
 
 // The spec requires file:// URIs, but Cursor sends plain absolute paths.

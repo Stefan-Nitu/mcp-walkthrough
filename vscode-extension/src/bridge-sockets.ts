@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
+import {
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+} from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
 import { join } from "node:path";
@@ -15,19 +21,27 @@ function folderId(folder: string): string {
 export interface BridgeSocket {
   path: string;
   linkFolders(folders: string[]): void;
+  markUsed(): void;
   close(): void;
 }
 
-// A window listens on one socket, named after its first folder. Its other
-// folders get links to it, named after both, so the MCP server finds the window
-// from any of them and windows that share a folder don't compete for its name.
+// A window listens on one socket, named after its first folder, with a number
+// added if other windows already have that name. Its other folders get links to
+// the socket, named after both, so the MCP server finds the window from any of
+// them and windows that share a folder don't compete for its name.
 export async function openBridgeSocket(
   firstFolder: string,
   onRequest: http.RequestListener,
 ): Promise<BridgeSocket> {
-  const id = folderId(firstFolder);
-  const path = join(SOCKET_DIR, `${SOCKET_PREFIX}${id}.sock`);
-  const server = await listen(path, firstFolder, onRequest);
+  let id = folderId(firstFolder);
+  let server = await listen(socketPath(id), onRequest);
+  for (let number = 2; !server; number++) {
+    id = `${folderId(firstFolder)}-${number}`;
+    server = await listen(socketPath(id), onRequest);
+  }
+  const path = socketPath(id);
+  const listening = server;
+  setLastUsed(0); // opening a window in the background isn't using it
 
   function linkFolders(folders: string[]) {
     const suffix = `-in-${id}.sock`;
@@ -37,35 +51,50 @@ export async function openBridgeSocket(
         rmSync(join(SOCKET_DIR, name), { force: true });
       }
     }
-    for (const folder of folders) {
-      const link = `${SOCKET_PREFIX}${folderId(folder)}${suffix}`;
-      symlinkSync(path, join(SOCKET_DIR, link));
+    for (const folder of folders.map(folderId)) {
+      if (folder === id) continue; // the socket itself has this name
+      symlinkSync(path, join(SOCKET_DIR, `${SOCKET_PREFIX}${folder}${suffix}`));
     }
+  }
+
+  // The MCP server first tries the window whose socket was modified last.
+  function setLastUsed(time: Date | number) {
+    try {
+      utimesSync(path, time, time);
+    } catch {} // removed from /tmp while the window was open
+  }
+
+  function markUsed() {
+    setLastUsed(new Date());
   }
 
   function close() {
     linkFolders([]);
-    server.close();
+    listening.close();
   }
 
-  return { path, linkFolders, close };
+  return { path, linkFolders, markUsed, close };
 }
 
+function socketPath(id: string): string {
+  return join(SOCKET_DIR, `${SOCKET_PREFIX}${id}.sock`);
+}
+
+// Resolves null when another window is listening there.
 async function listen(
   path: string,
-  folder: string,
   onRequest: http.RequestListener,
-): Promise<http.Server> {
+): Promise<http.Server | null> {
   while (true) {
     try {
       return await tryListen(path, onRequest);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE") throw err;
+      // Two windows binding at the same moment can also get EEXIST.
+      const { code } = err as NodeJS.ErrnoException;
+      if (code !== "EADDRINUSE" && code !== "EEXIST") throw err;
     }
     const checked = createdAt(path);
-    if (await isAnswering(path)) {
-      throw new Error(`another window is already listening for ${folder}`);
-    }
+    if (await isAnswering(path)) return null;
     // A crashed window leaves its socket file behind, which blocks listening.
     // If the file changed since the check, another window has just replaced it.
     if (createdAt(path) === checked) rmSync(path, { force: true });

@@ -183,13 +183,18 @@ export function activate(context: vscode.ExtensionContext) {
         return;
       }
       socket = opened;
-      // Changing the first folder restarts the extension, so only the others
-      // can change while it runs.
-      const linkOthers = () => opened.linkFolders(folders().slice(1));
+      const linkFolders = () => opened.linkFolders(folders());
+      const noteFocus = () => {
+        if (vscode.window.state.focused) opened.markUsed();
+      };
+      // A window reopened in the background can claim the focus at first.
+      const firstLook = setTimeout(noteFocus, 1_000);
       context.subscriptions.push(
-        vscode.workspace.onDidChangeWorkspaceFolders(linkOthers),
+        vscode.workspace.onDidChangeWorkspaceFolders(linkFolders),
+        vscode.window.onDidChangeWindowState(noteFocus),
+        { dispose: () => clearTimeout(firstLook) },
       );
-      linkOthers();
+      linkFolders();
       vscode.window.showInformationMessage(
         `Walkthrough bridge listening on ${opened.path}`,
       );
