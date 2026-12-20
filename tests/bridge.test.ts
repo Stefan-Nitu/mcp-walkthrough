@@ -346,6 +346,7 @@ describe("finding the editor window", () => {
       } else if (req.url?.startsWith("/walkthrough")) {
         reply.active = tour.running;
       }
+      if (req.url === "/quiet") reply.pausedTour = tour.running;
       if (req.url === "/selection" && !selection) {
         reply.ok = false;
         reply.error = "No selection";
@@ -842,6 +843,21 @@ describe("finding the editor window", () => {
       // Assert
       expect(windowA.requests).toEqual(["/explain", "/quiet"]);
       expect(windowB.requests).toEqual(["/explain", "/explain"]);
+    });
+
+    test("an explanation says whether a tour was paused for it", async () => {
+      // Arrange
+      await openWindow(workspaceA);
+      await openWindow(workspaceB);
+      await tourIn(workspaceA);
+
+      // Act
+      const during = await explainIn(workspaceB);
+      const after = await explainIn(workspaceB);
+
+      // Assert
+      expect(during.pausedTour).toBe(true);
+      expect(after.pausedTour).toBeUndefined();
     });
 
     test("a tour silences an explanation", async () => {

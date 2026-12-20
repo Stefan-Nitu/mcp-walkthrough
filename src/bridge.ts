@@ -223,11 +223,11 @@ async function replaceTour(socketPath: string): Promise<void> {
 }
 
 // Two windows would read over each other, so the other one is told to be quiet.
-async function readOnlyIn(socketPath: string): Promise<void> {
+async function readOnlyIn(socketPath: string): Promise<BridgeResult | null> {
   const previous = readingSocket;
   readingSocket = socketPath;
-  if (!previous || previous === socketPath) return;
-  await requestSocket(previous, "/quiet", "{}", SIDE_REQUEST_TIMEOUT_MS);
+  if (!previous || previous === socketPath) return null;
+  return requestSocket(previous, "/quiet", "{}", SIDE_REQUEST_TIMEOUT_MS);
 }
 
 async function socketRequest(
@@ -252,7 +252,8 @@ async function socketRequest(
       if (endpoint === "/walkthrough") {
         await Promise.all([replaceTour(socketPath), readOnlyIn(socketPath)]);
       } else if (endpoint === "/explain") {
-        await readOnlyIn(socketPath);
+        const quieted = await readOnlyIn(socketPath);
+        if (quieted?.pausedTour) result.pausedTour = true;
       }
     }
     return result;

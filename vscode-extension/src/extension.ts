@@ -53,15 +53,20 @@ export function activate(context: vscode.ExtensionContext) {
         const pausedTour = walkthrough.giveWay();
         stopSpeaking();
         const isCurrent = untilStopped();
-        await explanations.show(
-          data.file as string,
-          data.line as number,
-          data.endLine as number | undefined,
-          data.explanation as string,
-          data.title as string | undefined,
-          data.startChar as number | undefined,
-          data.endChar as number | undefined,
-        );
+        try {
+          await explanations.show(
+            data.file as string,
+            data.line as number,
+            data.endLine as number | undefined,
+            data.explanation as string,
+            data.title as string | undefined,
+            data.startChar as number | undefined,
+            data.endChar as number | undefined,
+          );
+        } catch (err) {
+          if (!pausedTour) throw err;
+          return { ok: false, error: String(err), pausedTour };
+        }
         const highlights = data.highlights as
           | { line: number; endLine?: number; narration: string }[]
           | undefined;
@@ -97,10 +102,11 @@ export function activate(context: vscode.ExtensionContext) {
         );
         return { ok: true };
 
-      case "/quiet":
-        walkthrough.pause();
+      case "/quiet": {
+        const pausedTour = walkthrough.pause().ok === true;
         stopSpeaking(); // for an explanation
-        return { ok: true };
+        return { ok: true, pausedTour };
+      }
 
       case "/clear":
         explanations.clear();

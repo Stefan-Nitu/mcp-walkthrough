@@ -83,13 +83,18 @@ export function createWalkthrough(
     endWait();
   }
 
+  // For those that move the tour, which then takes its place on screen back.
+  function goOn() {
+    interrupt();
+    isCovered = false;
+  }
+
   let drawnStep: number | null = null; // the step whose bubble is on screen
   let isCovered = false; // by an explanation, until the tour goes on
 
-  async function draw(state: WalkthroughState, isCurrent: () => boolean) {
+  async function draw(state: WalkthroughState) {
     const { phase, stepIndex, file, position, selection, bubble } = state;
     if (!file || !position || !bubble) return;
-    isCovered = false;
 
     if (phase === "show" || drawnStep !== stepIndex) {
       drawnStep = stepIndex;
@@ -101,11 +106,11 @@ export function createWalkthrough(
         bubble.title,
       );
     }
-    if (phase === "highlight" && selection) {
+    // At each point, something else may have taken the bubble's place.
+    if (phase === "highlight" && selection && drawnStep === stepIndex) {
       await explanations.highlight(file, selection.line, selection.endLine);
     }
-    // Something else may have taken the bubble's place by now.
-    if (phase === "show" || !isCurrent()) return;
+    if (phase === "show" || drawnStep !== stepIndex) return;
     explanations.updateBubble(bubble.text);
     if (phase === "idle") explanations.clearSelection();
   }
@@ -121,15 +126,15 @@ export function createWalkthrough(
     );
 
     if (state.phase === "inactive") {
+      statusBarItem.hide();
+      if (isCovered) return; // the explanation came after the tour ended
       drawnStep = null;
-      isCovered = false;
       explanations.clearSelection();
       explanations.clear();
-      statusBarItem.hide();
       return;
     }
 
-    if (!isCovered || !state.paused) await draw(state, isCurrent);
+    if (!isCovered) await draw(state);
 
     if (state.statusLabel) {
       statusBarItem.text = state.statusLabel;
@@ -148,27 +153,27 @@ export function createWalkthrough(
 
     const { autoplay, autoplayDelay = 0 } = getConfig();
     const movesOn = state.phase === "idle" && !state.paused && autoplay;
-    if (movesOn && autoplayDelay > 0) await wait(autoplayDelay);
+    if (movesOn && autoplayDelay > 0 && isCurrent()) await wait(autoplayDelay);
   }
 
   function start(steps: WalkthroughStep[]): Result {
     log.info(`start: ${steps.length} steps`);
     coordinator.start(steps); // throws when it refuses the tour
     drawnStep = null;
-    interrupt();
+    goOn();
     return { active: true, currentStep: 0, totalSteps: steps.length };
   }
 
   function next(): Result {
     log.info("next");
-    interrupt();
+    goOn();
     coordinator.next("manual");
     return status();
   }
 
   function prev(): Result {
     log.info("prev");
-    interrupt();
+    goOn();
     coordinator.prev("manual");
     return status();
   }
@@ -187,7 +192,10 @@ export function createWalkthrough(
 
   function pause(): Result {
     log.info("pause");
-    return control(coordinator.pause());
+    const result = coordinator.pause();
+    if (!result.ok) return result;
+    interrupt();
+    return status();
   }
 
   function resume(): Result {
@@ -197,18 +205,17 @@ export function createWalkthrough(
     return control(coordinator.resume());
   }
 
-  // Makes room for an explanation, and tells whether there was a tour to pause.
+  // Makes room for an explanation. Tells whether there is a tour to go back to.
   function giveWay(): boolean {
-    if (!coordinator.status().active) return false;
-    pause();
+    const isPaused = pause().ok === true;
     drawnStep = null;
     isCovered = true;
-    return true;
+    return isPaused;
   }
 
   function control(result: ControlResult): Result {
     if (!result.ok) return result;
-    interrupt();
+    goOn();
     return status();
   }
 
@@ -218,7 +225,7 @@ export function createWalkthrough(
 
   function stop() {
     log.info("stop");
-    interrupt();
+    goOn();
     coordinator.stop();
   }
 

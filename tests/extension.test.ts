@@ -16,7 +16,7 @@ const editor = {
   onListening: () => {},
   onWindowStateChanged: () => {},
   focused: false,
-  opening: Promise.resolve(), // how long files take to open
+  opening: new Map<string, Promise<void>>(), // files that take a while to open
   shown: [] as string[],
   bubbles: new Set<Bubble>(), // on screen
   voiceEnabled: false,
@@ -106,8 +106,8 @@ mock.module("vscode", () => ({
       editor.onFoldersChanged = listener;
       return disposable;
     },
-    openTextDocument: async (uri: object) => {
-      await editor.opening;
+    openTextDocument: async (uri: { fsPath: string }) => {
+      await editor.opening.get(uri.fsPath);
       return { uri, lineAt: () => ({ text: "" }) };
     },
   },
@@ -165,7 +165,7 @@ describe("extension", () => {
     editor.bubbles.clear();
     editor.focused = false;
     editor.autoplay = false;
-    editor.opening = Promise.resolve();
+    editor.opening.clear();
   });
 
   // Finds the window from a folder, as the MCP server does.
@@ -214,6 +214,28 @@ describe("extension", () => {
     // Assert
     expect(result).toEqual({ ok: true });
     expect(editor.shown).toEqual([file]);
+  });
+
+  test("ends up at the newest file when an older one opens more slowly", async () => {
+    // Arrange
+    await openWindow([APP]);
+    let openOlder = () => {};
+    editor.opening.set(
+      `${APP}/older.ts`,
+      new Promise((resolve) => {
+        openOlder = resolve;
+      }),
+    );
+    const older = send("/open", { file: `${APP}/older.ts`, line: 1 });
+    await Bun.sleep(5);
+
+    // Act
+    await send("/open", { file: `${APP}/newer.ts`, line: 1 });
+    openOlder();
+
+    // Assert
+    expect(await older).toEqual({ ok: true });
+    expect(editor.shown).toEqual([`${APP}/newer.ts`]);
   });
 
   test("is found from a folder added while it is open", async () => {
@@ -474,27 +496,174 @@ describe("extension", () => {
       expect(bubblesOnScreen()).toEqual(["two.ts:30 Two."]);
     });
 
-    test("leaves one bubble, even if the tour's file was still opening", async () => {
+    // The file doesn't open until the returned function is called.
+    function makeSlow(file: string): () => void {
+      let open = () => {};
+      editor.opening.set(
+        `${APP}/${file}`,
+        new Promise((resolve) => {
+          open = resolve;
+        }),
+      );
+      return open;
+    }
+
+    test("isn't held up by a file that the tour is still opening", async () => {
       // Arrange
       const voice = fakeVoice();
       editor.voiceEnabled = true;
       await openWindow([APP]);
-      let finishOpening = () => {};
-      editor.opening = new Promise((resolve) => {
-        finishOpening = resolve;
-      });
+      const openTourFile = makeSlow("one.ts");
       await send("/walkthrough", { steps });
 
       // Act
-      const reply = explain("Aside.");
-      await Bun.sleep(20);
-      finishOpening();
-      await reply;
+      await explain("Aside.");
+      openTourFile();
       await Bun.sleep(20);
 
       // Assert
       expect(bubblesOnScreen()).toEqual(["index.ts:1 Intro."]);
+      expect(editor.shown.at(-1)).toBe(`${APP}/index.ts`);
       expect(voice.heard).toEqual(["Aside."]);
+    });
+
+    test("keeps the editor when the tour was about to go on", async () => {
+      // Arrange
+      const voice = await startTour();
+      voice.finish[0]?.();
+      await voice.hears(2); // the highlight
+      await explain("First aside.");
+      voice.finish[1]?.();
+      const openTourFile = makeSlow("one.ts");
+      await navigate("resume");
+      voice.finish[2]?.();
+      await Bun.sleep(5);
+
+      // Act
+      await explain("Second aside.");
+      openTourFile();
+      await Bun.sleep(20);
+
+      // Assert
+      expect(bubblesOnScreen()).toEqual(["index.ts:1 Intro."]);
+      expect(editor.shown.at(-1)).toBe(`${APP}/index.ts`);
+    });
+
+    test("is gone once the tour has moved on, even if that is paused again at once", async () => {
+      // Arrange
+      const voice = await startTour();
+      await explain("Aside.");
+
+      // Act
+      await send("/walkthrough/navigate", { action: "goto", step: 1 });
+      await navigate("pause");
+      voice.finish[0]?.();
+      voice.finish[1]?.();
+      await Bun.sleep(20);
+
+      // Assert
+      expect(bubblesOnScreen()).toEqual(["two.ts:30 Two."]);
+    });
+
+    test("stays when the tour is paused once more", async () => {
+      // Arrange
+      const voice = await startTour();
+      await explain("Aside.");
+
+      // Act
+      await navigate("pause");
+      voice.finish[0]?.();
+      await Bun.sleep(20);
+
+      // Assert
+      expect(bubblesOnScreen()).toEqual(["index.ts:1 Intro."]);
+    });
+
+    test("keeps its bubble when other code is shown while it opens", async () => {
+      // Arrange
+      fakeVoice();
+      await openWindow([APP]);
+      const openFile = makeSlow("index.ts");
+      const reply = explain("Aside.");
+      await Bun.sleep(5);
+
+      // Act
+      await send("/open", { file: `${APP}/other.ts`, line: 1 });
+      openFile();
+      await reply;
+
+      // Assert
+      expect(bubblesOnScreen()).toEqual(["index.ts:1 Intro."]);
+      expect(editor.shown).toEqual([`${APP}/other.ts`]);
+    });
+
+    test("keeps its bubble when the tour was stopped just before", async () => {
+      // Arrange
+      const voice = await startTour();
+
+      // Act
+      await navigate("stop");
+      await explain("Aside.");
+      voice.finish[0]?.(); // only now does the tour notice the stop
+      await Bun.sleep(20);
+
+      // Assert
+      expect(bubblesOnScreen()).toEqual(["index.ts:1 Intro."]);
+    });
+
+    test("says that the tour is paused, even if it couldn't be shown", async () => {
+      // Arrange
+      await startTour();
+      const missing = Promise.reject(new Error("no such file"));
+      missing.catch(() => {});
+      editor.opening.set(`${APP}/missing.ts`, missing);
+
+      // Act
+      const reply = await send("/explain", {
+        file: `${APP}/missing.ts`,
+        line: 1,
+        explanation: "Aside.",
+      });
+
+      // Assert
+      expect(reply).toMatchObject({ ok: false, pausedTour: true });
+      expect(reply.error).toContain("no such file");
+      expect(await explain("Aside.")).toEqual({ ok: true, pausedTour: true });
+      expect(bubblesOnScreen()).toEqual(["index.ts:1 Intro."]);
+    });
+
+    test("doesn't appear any more after a clear", async () => {
+      // Arrange
+      fakeVoice();
+      await openWindow([APP]);
+      const openFile = makeSlow("index.ts");
+      const reply = explain("Aside.");
+      await Bun.sleep(5);
+
+      // Act
+      await send("/clear");
+      openFile();
+      await reply;
+
+      // Assert
+      expect(bubblesOnScreen()).toEqual([]);
+    });
+
+    test("is paused for and reported when told to be quiet for another window", async () => {
+      // Arrange
+      await startTour();
+
+      // Act
+      const replies = [await send("/quiet"), await send("/quiet")];
+      await navigate("stop");
+      replies.push(await send("/quiet"));
+
+      // Assert
+      expect(replies.map(({ pausedTour }) => pausedTour)).toEqual([
+        true,
+        true,
+        false,
+      ]);
     });
 
     test("is removed with the tour", async () => {
@@ -738,6 +907,47 @@ describe("tour playback", () => {
       // Assert
       expect(whenPaused).toContain("Resume");
       expect(bubbles.text).toBe("cleared");
+    });
+
+    test("doesn't start waiting if it was already told to move on", async () => {
+      // Arrange
+      const voice = fakeVoice();
+      let openFile = () => {};
+      const bubbles = {
+        show: () => {},
+        updateBubble() {},
+        clearSelection() {},
+        clear() {},
+      };
+      const tour = createWalkthrough(
+        { subscriptions: [] },
+        bubbles,
+        () => ({ ...config, autoplayDelay: 60_000 }),
+        { info() {}, error() {} },
+      );
+      tour.start([
+        { file: "a.ts", line: 1, explanation: "First." },
+        { file: "b.ts", line: 1, explanation: "Second." },
+      ]);
+      await voice.hears(1);
+      voice.finish[0]?.();
+      await Bun.sleep(5); // waiting after the first step
+      tour.giveWay();
+      bubbles.show = () =>
+        new Promise<void>((resolve) => {
+          openFile = resolve;
+        });
+      tour.resume();
+      await Bun.sleep(5); // its bubble is being drawn again
+
+      // Act
+      tour.next();
+      bubbles.show = () => {};
+      openFile();
+      await Bun.sleep(20);
+
+      // Assert
+      expect(voice.heard).toEqual(["First.", "Second."]);
     });
 
     test("only waits at the end of a step", async () => {
