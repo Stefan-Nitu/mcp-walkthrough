@@ -100,7 +100,7 @@ The single entry point for code presentation — dispatches by arguments.
 
 **Highlight only** (1 step without `explanation`): `{ "steps": [{ "file": "…", "line": 10, "endLine": 15 }] }`. Equivalent to `show_code`.
 
-**Navigation:** `{ "action": "next" | "prev" | "goto" | "stop" | "pause" | "resume" }`. For `goto`, pass `step` (0-based index); it jumps to the start of that step. `pause` silences the tour where it is, and `resume` replays the current narration from its start. Next, previous and `goto` also resume a paused tour. On the first step, `prev` replays it. Each returns the tour's status, or `{ ok: false, error }` when no tour is running or the step is out of range.
+**Navigation:** `{ "action": "next" | "prev" | "goto" | "stop" | "pause" | "resume" }`. For `goto`, pass `step` (0-based index); it jumps to the start of that step. `pause` silences the tour where it is, and `resume` replays the current narration from its start. Next, previous and `goto` also resume a paused tour. On the first step, `prev` replays it. Explaining something during a tour pauses it, and the reply has `pausedTour: true`; `resume` goes on where it was. Each returns the tour's status, or `{ ok: false, error }` when no tour is running or the step is out of range.
 
 **Clear bubbles:** `{ "action": "clear" }`.
 

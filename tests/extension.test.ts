@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import { statSync } from "node:fs";
 import * as http from "node:http";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { socketCandidates } from "../src/socket";
 import * as tts from "../vscode-extension/src/tts";
 
@@ -16,11 +16,27 @@ const editor = {
   onListening: () => {},
   onWindowStateChanged: () => {},
   focused: false,
+  opening: Promise.resolve(), // how long files take to open
   shown: [] as string[],
-  bubbles: 0,
+  bubbles: new Set<Bubble>(), // on screen
   voiceEnabled: false,
   showBubbles: true,
+  autoplay: false,
 };
+
+interface Bubble {
+  uri: { fsPath: string };
+  range: { start: { line: number } };
+  comments: { body: { value: string } }[];
+}
+
+// As "file:line text", without the controls under a tour's bubble.
+function bubblesOnScreen(): string[] {
+  return [...editor.bubbles].map(({ uri, range, comments }) => {
+    const [text] = (comments[0]?.body.value ?? "").split("\n\n---\n");
+    return `${basename(uri.fsPath)}:${range.start.line + 1} ${text}`;
+  });
+}
 
 // Stands in for the parts of the VS Code API that the extension uses.
 class Range {
@@ -34,7 +50,12 @@ class Range {
 mock.module("vscode", () => ({
   Range,
   Selection: class {},
-  MarkdownString: class {},
+  MarkdownString: class {
+    value: string;
+    constructor(value: string) {
+      this.value = value;
+    }
+  },
   CommentMode: {},
   CommentThreadCollapsibleState: {},
   TextEditorRevealType: {},
@@ -43,9 +64,19 @@ mock.module("vscode", () => ({
   comments: {
     createCommentController: () => ({
       ...disposable,
-      createCommentThread: () => {
-        editor.bubbles++;
-        return { ...disposable };
+      createCommentThread: (
+        uri: Bubble["uri"],
+        range: Bubble["range"],
+        comments: Bubble["comments"],
+      ) => {
+        const bubble = {
+          uri,
+          range,
+          comments,
+          dispose: () => editor.bubbles.delete(bubble),
+        };
+        editor.bubbles.add(bubble);
+        return bubble;
       },
     }),
   },
@@ -75,10 +106,10 @@ mock.module("vscode", () => ({
       editor.onFoldersChanged = listener;
       return disposable;
     },
-    openTextDocument: async (uri: object) => ({
-      uri,
-      lineAt: () => ({ text: "" }),
-    }),
+    openTextDocument: async (uri: object) => {
+      await editor.opening;
+      return { uri, lineAt: () => ({ text: "" }) };
+    },
   },
 }));
 // The developer's own settings would apply otherwise, voice included.
@@ -86,7 +117,7 @@ mock.module(join(EXTENSION, "config.ts"), () => ({
   getConfig: () => ({
     voiceEnabled: editor.voiceEnabled,
     showBubbles: editor.showBubbles,
-    autoplay: false,
+    autoplay: editor.autoplay,
   }),
   updateConfig() {},
 }));
@@ -102,7 +133,10 @@ function fakeVoice() {
     heard.push(text);
     return new Promise((resolve) => finish.push(resolve));
   });
-  return { heard, finish };
+  const hears = async (lines: number) => {
+    while (heard.length < lines) await Bun.sleep(1);
+  };
+  return { heard, finish, hears };
 }
 
 describe("extension", () => {
@@ -128,8 +162,10 @@ describe("extension", () => {
     mock.restore();
     editor.voiceEnabled = false;
     editor.showBubbles = true;
-    editor.bubbles = 0;
+    editor.bubbles.clear();
     editor.focused = false;
+    editor.autoplay = false;
+    editor.opening = Promise.resolve();
   });
 
   // Finds the window from a folder, as the MCP server does.
@@ -241,14 +277,15 @@ describe("extension", () => {
     editor.voiceEnabled = true;
     await openWindow([APP]);
     await explain("With a bubble.");
-    const withBubbles = editor.bubbles;
+    const withBubbles = bubblesOnScreen();
 
     // Act
     editor.showBubbles = false;
     await explain("Without a bubble.");
 
     // Assert
-    expect([withBubbles, editor.bubbles]).toEqual([1, 1]);
+    expect(withBubbles).toEqual(["index.ts:1 Intro."]);
+    expect(bubblesOnScreen()).toEqual([]);
     expect(voice.heard).toEqual(["With a bubble.", "Without a bubble."]);
     expect(editor.shown.at(-1)).toBe(`${APP}/index.ts`);
   });
@@ -354,6 +391,148 @@ describe("extension", () => {
     expect(voice.heard).toEqual(["One.", "Three."]);
   });
 
+  describe("an explanation during a tour", () => {
+    const steps = [
+      {
+        file: `${APP}/one.ts`,
+        line: 10,
+        endLine: 20,
+        explanation: "One.",
+        highlights: [{ line: 12, narration: "Point." }],
+      },
+      { file: `${APP}/two.ts`, line: 30, explanation: "Two." },
+    ];
+    const navigate = (action: string) =>
+      send("/walkthrough/navigate", { action });
+
+    // The first step's intro is being read out.
+    async function startTour() {
+      const voice = fakeVoice();
+      editor.voiceEnabled = true;
+      editor.autoplay = true;
+      await openWindow([APP]);
+      await send("/walkthrough", { steps });
+      await voice.hears(1);
+      return voice;
+    }
+
+    test("is read to its end while the tour is paused", async () => {
+      // Arrange
+      const voice = await startTour();
+
+      // Act
+      const reply = await explain("Aside A.", "Aside B.");
+      for (let line = 0; line < 3; line++) {
+        await voice.hears(line + 1);
+        voice.finish[line]?.();
+      }
+      await Bun.sleep(20);
+
+      // Assert
+      expect(voice.heard).toEqual(["One.", "Aside A.", "Aside B."]);
+      expect(reply).toEqual({ ok: true, pausedTour: true });
+      expect(await send("/walkthrough/status")).toMatchObject({
+        paused: true,
+        currentStep: 0,
+      });
+      expect(bubblesOnScreen()).toEqual(["index.ts:1 Intro."]);
+    });
+
+    test("gives its place back when the tour goes on", async () => {
+      // Arrange
+      const voice = await startTour();
+      voice.finish[0]?.();
+      await voice.hears(2); // the highlight
+      await explain("Aside A.", "Aside B.");
+      voice.finish[1]?.();
+      await voice.hears(3);
+
+      // Act
+      await navigate("resume");
+      voice.finish[2]?.();
+      await voice.hears(4);
+      await Bun.sleep(20);
+
+      // Assert
+      expect(voice.heard).toEqual(["One.", "Point.", "Aside A.", "Point."]);
+      expect(bubblesOnScreen()).toEqual(["one.ts:10 One.\n\n**Point.**"]);
+    });
+
+    test("makes way for the next step too", async () => {
+      // Arrange
+      const voice = await startTour();
+      await explain("Aside.");
+      voice.finish[0]?.();
+
+      // Act
+      await send("/walkthrough/navigate", { action: "goto", step: 1 });
+      voice.finish[1]?.();
+      await voice.hears(3);
+
+      // Assert
+      expect(voice.heard).toEqual(["One.", "Aside.", "Two."]);
+      expect(bubblesOnScreen()).toEqual(["two.ts:30 Two."]);
+    });
+
+    test("leaves one bubble, even if the tour's file was still opening", async () => {
+      // Arrange
+      const voice = fakeVoice();
+      editor.voiceEnabled = true;
+      await openWindow([APP]);
+      let finishOpening = () => {};
+      editor.opening = new Promise((resolve) => {
+        finishOpening = resolve;
+      });
+      await send("/walkthrough", { steps });
+
+      // Act
+      const reply = explain("Aside.");
+      await Bun.sleep(20);
+      finishOpening();
+      await reply;
+      await Bun.sleep(20);
+
+      // Assert
+      expect(bubblesOnScreen()).toEqual(["index.ts:1 Intro."]);
+      expect(voice.heard).toEqual(["Aside."]);
+    });
+
+    test("is removed with the tour", async () => {
+      // Arrange
+      const voice = await startTour();
+      await explain("Aside.");
+      voice.finish[0]?.();
+
+      // Act
+      await navigate("stop");
+      voice.finish[1]?.();
+      await Bun.sleep(20);
+
+      // Assert
+      expect(bubblesOnScreen()).toEqual([]);
+    });
+
+    test("leaves the tour alone if it is refused", async () => {
+      // Arrange
+      await startTour();
+
+      // Act
+      const reply = await send("/explain", {
+        file: "/elsewhere/other.ts",
+        line: 1,
+        explanation: "Aside.",
+      });
+
+      // Assert
+      expect(reply.error).toContain("/elsewhere/other.ts");
+      expect(await send("/walkthrough/status")).toMatchObject({
+        active: true,
+        paused: false,
+      });
+      expect(bubblesOnScreen()).toEqual(["one.ts:10 One."]);
+    });
+  });
+
   test("refuses a tour with a file outside the workspace", async () => {
     // Arrange
     await openWindow([APP]);
@@ -386,7 +565,11 @@ describe("tour playback", () => {
     });
     const bubbles = {
       text: "",
-      show: (file: string) => (file === "slow.ts" ? opening : undefined),
+      drawn: [] as string[],
+      show(file: string, line: number) {
+        bubbles.drawn.push(`${file}:${line}`);
+        return file === "slow.ts" ? opening : undefined;
+      },
       updateBubble(text: string) {
         bubbles.text = text;
       },
@@ -409,6 +592,29 @@ describe("tour playback", () => {
     await Bun.sleep(0); // the first step starts opening
     return { tour, openFile, bubbles };
   }
+
+  test("draws the bubble of the step it is on, however quickly it got there", async () => {
+    // Arrange
+    fakeVoice();
+    const { tour, openFile, bubbles } = await startTour();
+    const step = {
+      file: "next.ts",
+      line: 3,
+      endLine: 9,
+      explanation: "Intro.",
+      highlights: [{ line: 4, narration: "Point." }],
+    };
+
+    // Act
+    tour.start([step]);
+    tour.next();
+    openFile();
+    await Bun.sleep(20);
+
+    // Assert
+    expect(bubbles.drawn.at(-1)).toBe("next.ts:3");
+    expect(bubbles.text).toContain("Point.");
+  });
 
   test("doesn't read out a step that was left while its file was opening", async () => {
     // Arrange

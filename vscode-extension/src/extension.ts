@@ -49,6 +49,8 @@ export function activate(context: vscode.ExtensionContext) {
         return { ok: true };
 
       case "/explain": {
+        assertInWorkspace(data.file as string);
+        const pausedTour = walkthrough.giveWay();
         stopSpeaking();
         const isCurrent = untilStopped();
         await explanations.show(
@@ -84,7 +86,7 @@ export function activate(context: vscode.ExtensionContext) {
             ).catch(() => {});
           }
         }
-        return { ok: true };
+        return pausedTour ? { ok: true, pausedTour } : { ok: true };
       }
 
       case "/highlight":

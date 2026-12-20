@@ -14,6 +14,7 @@ export interface WalkthroughState {
   stepIndex: number;
   totalSteps: number;
   file: string | null;
+  position: { line: number; endLine?: number } | null; // of the step
   selection: { line: number; endLine?: number } | null;
   bubble: { text: string; title: string } | null;
   speak: string | null;
@@ -131,6 +132,7 @@ export function createWalkthroughCoordinator(
       stepIndex: -1,
       totalSteps: 0,
       file: null,
+      position: null,
       selection: null,
       bubble: null,
       speak: null,
@@ -188,6 +190,7 @@ export function createWalkthroughCoordinator(
       stepIndex,
       totalSteps: steps.length,
       file: step.file,
+      position: { line: step.line, endLine: step.endLine },
       selection,
       bubble: { text: bubbleBase + controlsLine(paused), title },
       speak,

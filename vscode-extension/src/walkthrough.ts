@@ -20,6 +20,7 @@ export interface Walkthrough {
   goto(step: unknown): Result;
   pause(): Result;
   resume(): Result;
+  giveWay(): boolean;
   status(): Result;
   stop(): void;
 }
@@ -82,6 +83,33 @@ export function createWalkthrough(
     endWait();
   }
 
+  let drawnStep: number | null = null; // the step whose bubble is on screen
+  let isCovered = false; // by an explanation, until the tour goes on
+
+  async function draw(state: WalkthroughState, isCurrent: () => boolean) {
+    const { phase, stepIndex, file, position, selection, bubble } = state;
+    if (!file || !position || !bubble) return;
+    isCovered = false;
+
+    if (phase === "show" || drawnStep !== stepIndex) {
+      drawnStep = stepIndex;
+      await explanations.show(
+        file,
+        position.line,
+        position.endLine,
+        bubble.text,
+        bubble.title,
+      );
+    }
+    if (phase === "highlight" && selection) {
+      await explanations.highlight(file, selection.line, selection.endLine);
+    }
+    // Something else may have taken the bubble's place by now.
+    if (phase === "show" || !isCurrent()) return;
+    explanations.updateBubble(bubble.text);
+    if (phase === "idle") explanations.clearSelection();
+  }
+
   async function renderState(state: WalkthroughState) {
     // Opening a file takes a moment, and the user can move on in the meantime.
     const isCurrent = untilStopped();
@@ -92,45 +120,16 @@ export function createWalkthrough(
       state.phase !== "inactive",
     );
 
-    switch (state.phase) {
-      case "inactive":
-        explanations.clearSelection();
-        explanations.clear();
-        statusBarItem.hide();
-        return;
-
-      case "show":
-        if (state.bubble && state.file) {
-          await explanations.show(
-            state.file,
-            state.selection?.line ?? 1,
-            state.selection?.endLine,
-            state.bubble.text,
-            state.bubble.title,
-          );
-        }
-        break;
-
-      case "highlight":
-        if (state.file && state.selection) {
-          await explanations.highlight(
-            state.file,
-            state.selection.line,
-            state.selection.endLine,
-          );
-        }
-        if (state.bubble) {
-          explanations.updateBubble(state.bubble.text);
-        }
-        break;
-
-      case "idle":
-        if (state.bubble) {
-          explanations.updateBubble(state.bubble.text);
-        }
-        explanations.clearSelection();
-        break;
+    if (state.phase === "inactive") {
+      drawnStep = null;
+      isCovered = false;
+      explanations.clearSelection();
+      explanations.clear();
+      statusBarItem.hide();
+      return;
     }
+
+    if (!isCovered || !state.paused) await draw(state, isCurrent);
 
     if (state.statusLabel) {
       statusBarItem.text = state.statusLabel;
@@ -155,6 +154,7 @@ export function createWalkthrough(
   function start(steps: WalkthroughStep[]): Result {
     log.info(`start: ${steps.length} steps`);
     coordinator.start(steps); // throws when it refuses the tour
+    drawnStep = null;
     interrupt();
     return { active: true, currentStep: 0, totalSteps: steps.length };
   }
@@ -197,6 +197,15 @@ export function createWalkthrough(
     return control(coordinator.resume());
   }
 
+  // Makes room for an explanation, and tells whether there was a tour to pause.
+  function giveWay(): boolean {
+    if (!coordinator.status().active) return false;
+    pause();
+    drawnStep = null;
+    isCovered = true;
+    return true;
+  }
+
   function control(result: ControlResult): Result {
     if (!result.ok) return result;
     interrupt();
@@ -213,5 +222,5 @@ export function createWalkthrough(
     coordinator.stop();
   }
 
-  return { start, next, prev, goto, pause, resume, status, stop };
+  return { start, next, prev, goto, pause, resume, giveWay, status, stop };
 }

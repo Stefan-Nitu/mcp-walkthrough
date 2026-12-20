@@ -41,6 +41,16 @@ export function createExplanations(
   let activeThread: vscode.CommentThread | null = null;
   let activeComment: vscode.Comment | null = null;
   let activeEditor: vscode.TextEditor | null = null;
+  let last: Promise<void> = Promise.resolve();
+
+  // A tour and an explanation can be drawn at the same time. If both were still
+  // opening their file, only one of the two bubbles would be remembered, and the
+  // other could never be removed.
+  function inTurn(change: () => void | Promise<void>): Promise<void> {
+    const turn = last.then(change, change);
+    last = turn;
+    return turn;
+  }
 
   async function show(
     filePath: string,
@@ -124,11 +134,11 @@ export function createExplanations(
   }
 
   return {
-    show,
-    highlight,
+    show: (...args) => inTurn(() => show(...args)),
+    highlight: (...args) => inTurn(() => highlight(...args)),
     updateBubble,
     clearSelection,
-    clear,
+    clear: () => void inTurn(clear),
     dispose: clear,
   };
 }

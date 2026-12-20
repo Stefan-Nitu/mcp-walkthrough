@@ -40,6 +40,7 @@ In a multi-step tour, every highlight's range must sit inside its step's `line`.
 | "What does this function do?" | `walkthrough({steps: [{file, line, endLine, explanation, highlights}]})` — 1 step |
 | "Walk me through X" / "how does the system work?" | `walkthrough({steps: [step1, step2, …]})` — multi-step tour |
 | "Go back / next / jump to step N" | `walkthrough({action: "prev"|"next"|"goto", step?})` |
+| A question in the middle of a tour | Answer with a 1-step `walkthrough`, which pauses the tour. Then offer to go on: `walkthrough({action: "resume"})` |
 | "Clear the bubbles" | `walkthrough({action: "clear"})` |
 | "Where are we?" / resume context | `walkthrough()` — empty args |
 | User has already selected code | `get_selection()` first, then walkthrough |
