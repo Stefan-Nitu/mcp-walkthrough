@@ -21,9 +21,8 @@ const DEFAULTS: WalkthroughConfig = {
   autoplayDelay: 0,
 };
 
-const config: WalkthroughConfig = load();
-
-function load(): WalkthroughConfig {
+// Read every time, because the MCP server and other windows change it too.
+export function getConfig(): WalkthroughConfig {
   try {
     if (existsSync(CONFIG_PATH)) {
       const parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf-8"));
@@ -35,23 +34,20 @@ function load(): WalkthroughConfig {
   return { ...DEFAULTS };
 }
 
-function save(): void {
+function save(config: WalkthroughConfig): void {
   try {
     mkdirSync(CONFIG_DIR, { recursive: true });
     writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
   } catch {}
 }
 
-export function getConfig(): WalkthroughConfig {
-  return { ...config };
-}
-
 export function updateConfig(opts: Partial<WalkthroughConfig>): void {
+  const config = getConfig();
   if (opts.voice !== undefined) config.voice = opts.voice;
   if (opts.voiceEnabled !== undefined) config.voiceEnabled = opts.voiceEnabled;
   if (opts.showBubbles !== undefined) config.showBubbles = opts.showBubbles;
   if (opts.autoplay !== undefined) config.autoplay = opts.autoplay;
   if (opts.autoplayDelay !== undefined)
     config.autoplayDelay = opts.autoplayDelay;
-  save();
+  save(config);
 }

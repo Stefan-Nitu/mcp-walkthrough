@@ -22,7 +22,8 @@ const DEFAULTS: WalkthroughConfig = {
   autoplayDelay: 0,
 };
 
-function load(): WalkthroughConfig {
+// Read every time, because editor windows and other sessions change it too.
+export function getConfig(): WalkthroughConfig {
   try {
     if (existsSync(CONFIG_PATH)) {
       const parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf-8"));
@@ -45,13 +46,8 @@ function save(cfg: WalkthroughConfig): void {
   }
 }
 
-const config = load();
-
-export function getConfig(): WalkthroughConfig {
-  return { ...config };
-}
-
 export function updateConfig(opts: Partial<WalkthroughConfig>): void {
+  const config = getConfig();
   if (opts.voice !== undefined) config.voice = opts.voice;
   if (opts.voiceEnabled !== undefined) config.voiceEnabled = opts.voiceEnabled;
   if (opts.showBubbles !== undefined) config.showBubbles = opts.showBubbles;
