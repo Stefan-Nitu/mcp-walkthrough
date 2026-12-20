@@ -17,6 +17,7 @@ export interface WalkthroughConfig {
   voice: string;
   voiceEnabled: boolean;
   autoplay: boolean;
+  autoplayDelay?: number;
 }
 
 export type NavigateAction =

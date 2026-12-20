@@ -318,21 +318,27 @@ export function createWalkthroughCoordinator(
     if (phase === "inactive") return;
     if (type === "manual") takeManualControl();
 
-    if (phase === "highlight") {
-      if (highlightIndex > 0) {
-        highlightIndex--;
-      } else {
-        phase = "show";
-      }
-    } else {
-      // idle or show → jump to previous step's show, or replay the first step
-      stepIndex = Math.max(0, stepIndex - 1);
+    if (!moveBackWithinStep()) {
+      stepIndex = Math.max(0, stepIndex - 1); // the first step is replayed
       phase = "show";
       highlightIndex = 0;
     }
 
     log(`prev(${type}): step=${stepIndex} phase=${phase} hl=${highlightIndex}`);
     push();
+  }
+
+  // From a highlight to the one before it, or to the intro. With voice on, any
+  // that have nothing to read out are passed over, because the tour would play
+  // straight on from there to where it was.
+  function moveBackWithinStep(): boolean {
+    const { voiceEnabled } = getConfig();
+    while (phase === "highlight") {
+      if (highlightIndex > 0) highlightIndex--;
+      else phase = "show";
+      if (!voiceEnabled || !isSilent()) return true;
+    }
+    return false;
   }
 
   function goto(index: number): ControlResult {

@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readlinkSync } from "node:fs";
+import {
+  type Dirent,
+  existsSync,
+  readdirSync,
+  readlinkSync,
+  statSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,22 +22,18 @@ export function socketPathForDir(dir: string): string {
 }
 
 // Each start directory is walked up to the filesystem root, nearest folder
-// first, because the editor listens for its workspace folder, which may be
-// any ancestor of the file being shown.
+// first, because the folder open in the editor may be any ancestor of the file
+// being shown.
 export function socketCandidates(startDirs: string[]): string[] {
-  const names = bridgeFiles();
+  const files = bridgeFiles();
   const found: string[] = [];
   for (const start of startDirs) {
     let dir = resolve(start);
     while (true) {
-      for (const socketPath of [
-        socketPathForDir(dir),
-        ...linkedSockets(dir, names),
-      ]) {
-        if (!found.includes(socketPath) && existsSync(socketPath)) {
-          found.push(socketPath);
-        }
-      }
+      const windows = windowsWith(dir, files).filter(
+        (path) => !found.includes(path),
+      );
+      found.push(...windows.sort((a, b) => lastUsed(b) - lastUsed(a)));
       const parent = dirname(dir);
       if (parent === dir) break;
       dir = parent;
@@ -40,18 +42,30 @@ export function socketCandidates(startDirs: string[]): string[] {
   return found;
 }
 
-// A window's socket is named after its first folder. For each of its other
-// folders it leaves a link to that socket, named after both.
-function linkedSockets(dir: string, names: string[]): string[] {
-  const prefix = `${basename(socketPathForDir(dir), ".sock")}-in-`;
-  return names.flatMap((name) => {
-    if (!name.startsWith(prefix)) return [];
-    try {
-      return [readlinkSync(join(SOCKET_DIR, name))];
-    } catch {
-      return []; // the window closed meanwhile
-    }
-  });
+// For each of its folders, a window leaves a link to its socket that starts with
+// the folder's plain name. Up to 0.4.0, the socket itself had the plain name of
+// the window's first folder.
+function windowsWith(dir: string, files: Dirent[]): string[] {
+  const plainName = basename(socketPathForDir(dir));
+  const linkStart = plainName.replace(".sock", "-in-");
+  const paths = files
+    .filter(({ name }) => name === plainName || name.startsWith(linkStart))
+    .flatMap((file) => {
+      const path = join(SOCKET_DIR, file.name);
+      if (!file.isSymbolicLink()) return [path];
+      try {
+        return [readlinkSync(path)];
+      } catch {
+        return []; // the window closed meanwhile
+      }
+    });
+  return [...new Set(paths)].filter((path) => existsSync(path));
+}
+
+// A window touches its socket when it gets the focus, so of the windows that
+// have the same folder open, the one the user was in last can come first.
+function lastUsed(socketPath: string): number {
+  return statSync(socketPath, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 }
 
 // The spec requires file:// URIs, but Cursor sends plain absolute paths.
@@ -70,14 +84,14 @@ export function rootsToDirs(roots: { uri: string }[]): string[] {
 
 export function allBridgeSockets(): string[] {
   return bridgeFiles()
-    .filter((name) => !name.includes("-in-"))
-    .map((name) => join(SOCKET_DIR, name));
+    .filter((file) => !file.isSymbolicLink())
+    .map((file) => join(SOCKET_DIR, file.name));
 }
 
-function bridgeFiles(): string[] {
+function bridgeFiles(): Dirent[] {
   try {
-    return readdirSync(SOCKET_DIR).filter(
-      (name) => name.startsWith(SOCKET_PREFIX) && name.endsWith(".sock"),
+    return readdirSync(SOCKET_DIR, { withFileTypes: true }).filter(
+      ({ name }) => name.startsWith(SOCKET_PREFIX) && name.endsWith(".sock"),
     );
   } catch {
     return [];

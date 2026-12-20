@@ -64,6 +64,24 @@ export function createWalkthrough(
     }
   })();
 
+  let endWait = () => {};
+
+  function wait(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      endWait = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+  }
+
+  // For every control, so that none has to wait for a line or a delay to end.
+  function interrupt() {
+    stopSpeaking();
+    endWait();
+  }
+
   async function renderState(state: WalkthroughState) {
     // Opening a file takes a moment, and the user can move on in the meantime.
     const isCurrent = untilStopped();
@@ -128,25 +146,29 @@ export function createWalkthrough(
       await speak(state.speak, getConfig().voice);
       log.info("speak done");
     }
+
+    const { autoplay, autoplayDelay = 0 } = getConfig();
+    const movesOn = state.phase === "idle" && !state.paused && autoplay;
+    if (movesOn && autoplayDelay > 0) await wait(autoplayDelay);
   }
 
   function start(steps: WalkthroughStep[]): Result {
     log.info(`start: ${steps.length} steps`);
     coordinator.start(steps); // throws when it refuses the tour
-    stopSpeaking();
+    interrupt();
     return { active: true, currentStep: 0, totalSteps: steps.length };
   }
 
   function next(): Result {
     log.info("next");
-    stopSpeaking();
+    interrupt();
     coordinator.next("manual");
     return status();
   }
 
   function prev(): Result {
     log.info("prev");
-    stopSpeaking();
+    interrupt();
     coordinator.prev("manual");
     return status();
   }
@@ -177,7 +199,7 @@ export function createWalkthrough(
 
   function control(result: ControlResult): Result {
     if (!result.ok) return result;
-    stopSpeaking();
+    interrupt();
     return status();
   }
 
@@ -187,7 +209,7 @@ export function createWalkthrough(
 
   function stop() {
     log.info("stop");
-    stopSpeaking();
+    interrupt();
     coordinator.stop();
   }
 

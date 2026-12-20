@@ -210,7 +210,7 @@ server.registerTool(
         .number()
         .optional()
         .describe(
-          "Additive delay in ms on top of reading/TTS time (0 = no extra delay)",
+          "Extra wait in ms after a step has been read out, before autoplay moves on (0 = none)",
         ),
     },
   },

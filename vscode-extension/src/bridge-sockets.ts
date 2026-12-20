@@ -1,5 +1,13 @@
-import { createHash } from "node:crypto";
-import { readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readlinkSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+} from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
 import { join } from "node:path";
@@ -12,67 +20,104 @@ function folderId(folder: string): string {
   return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
 }
 
+function pathFor(id: string): string {
+  return join(SOCKET_DIR, `${SOCKET_PREFIX}${id}.sock`);
+}
+
 export interface BridgeSocket {
   path: string;
   linkFolders(folders: string[]): void;
+  markUsed(): void;
   close(): void;
 }
 
-// A window listens on one socket, named after its first folder. Its other
-// folders get links to it, named after both, so the MCP server finds the window
-// from any of them and windows that share a folder don't compete for its name.
+// Every window listens on a socket of its own, so windows with the same folder
+// don't compete for a name, and closing one never cuts off another. The MCP
+// server finds it through links, one for each of the window's folders.
 export async function openBridgeSocket(
-  firstFolder: string,
   onRequest: http.RequestListener,
 ): Promise<BridgeSocket> {
-  const id = folderId(firstFolder);
-  const path = join(SOCKET_DIR, `${SOCKET_PREFIX}${id}.sock`);
-  const server = await listen(path, firstFolder, onRequest);
+  await removeLeftovers();
+  const id = randomUUID();
+  const path = pathFor(id);
+  const server = await listen(path, onRequest);
+  setLastUsed(0); // opening a window in the background isn't using it
+  let links: string[] = [];
 
   function linkFolders(folders: string[]) {
-    const suffix = `-in-${id}.sock`;
-    // Going by name also removes links that a crash left behind.
-    for (const name of readdirSync(SOCKET_DIR)) {
-      if (name.startsWith(SOCKET_PREFIX) && name.endsWith(suffix)) {
-        rmSync(join(SOCKET_DIR, name), { force: true });
-      }
-    }
-    for (const folder of folders) {
-      const link = `${SOCKET_PREFIX}${folderId(folder)}${suffix}`;
-      symlinkSync(path, join(SOCKET_DIR, link));
-    }
+    for (const link of links) removeOwn(link);
+    links = folders.map((folder) => pathFor(`${folderId(folder)}-in-${id}`));
+    for (const link of links) symlinkSync(path, link);
+    if (folders[0]) linkForOldServers(folders[0]);
   }
 
-  function close() {
-    linkFolders([]);
-    server.close();
+  // Servers up to 0.4.0 only look for the plain name of a window's first folder.
+  function linkForOldServers(folder: string) {
+    const link = pathFor(folderId(folder));
+    if (existsSync(link)) return; // it leads to another window
+    attempt(() => {
+      readlinkSync(link); // only a link can be there and lead nowhere
+      unlinkSync(link);
+    });
+    attempt(() => symlinkSync(path, link));
+    links.push(link);
   }
 
-  return { path, linkFolders, close };
+  // Another window can have taken over the plain name in the meantime.
+  function removeOwn(link: string) {
+    attempt(() => {
+      if (readlinkSync(link) === path) unlinkSync(link);
+    });
+  }
+
+  // The MCP server first tries the window whose socket was modified last.
+  function setLastUsed(time: Date | number) {
+    attempt(() => utimesSync(path, time, time));
+  }
+
+  function markUsed() {
+    setLastUsed(new Date());
+    // Some systems clean /tmp, and links go even while the socket is in use.
+    for (const link of links) attempt(() => symlinkSync(path, link));
+  }
+
+  return {
+    path,
+    linkFolders,
+    markUsed,
+    close() {
+      linkFolders([]);
+      server.close();
+    },
+  };
 }
 
-async function listen(
-  path: string,
-  folder: string,
-  onRequest: http.RequestListener,
-): Promise<http.Server> {
-  while (true) {
-    try {
-      return await tryListen(path, onRequest);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE") throw err;
-    }
-    const checked = createdAt(path);
-    if (await isAnswering(path)) {
-      throw new Error(`another window is already listening for ${folder}`);
-    }
-    // A crashed window leaves its socket file behind, which blocks listening.
-    // If the file changed since the check, another window has just replaced it.
-    if (createdAt(path) === checked) rmSync(path, { force: true });
-  }
+// For files in /tmp, which others can change or remove at any time.
+function attempt(change: () => void): void {
+  try {
+    change();
+  } catch {}
 }
 
-function tryListen(
+// Crashed windows leave their socket and links behind. A socket that is still
+// being opened looks the same, so new files are left alone.
+async function removeLeftovers(): Promise<void> {
+  const files = readdirSync(SOCKET_DIR).filter(
+    (name) => name.startsWith(SOCKET_PREFIX) && name.endsWith(".sock"),
+  );
+  await Promise.all(
+    files.map(async (name) => {
+      const path = join(SOCKET_DIR, name);
+      if (!(await isAbandoned(path))) return;
+      attempt(() => {
+        const age = Date.now() - lstatSync(path).ctimeMs;
+        if (age > 10_000) unlinkSync(path);
+      });
+    }),
+  );
+}
+
+function listen(
   path: string,
   onRequest: http.RequestListener,
 ): Promise<http.Server> {
@@ -83,16 +128,16 @@ function tryListen(
   });
 }
 
-function createdAt(path: string): number | undefined {
-  return statSync(path, { throwIfNoEntry: false })?.ctimeMs;
-}
-
-function isAnswering(path: string): Promise<boolean> {
+// Any other failure to connect, such as a lack of permission, says nothing about
+// the window.
+function isAbandoned(path: string): Promise<boolean> {
   return new Promise((resolve) => {
     const client = net.createConnection({ path }, () => {
       client.destroy();
-      resolve(true);
+      resolve(false);
     });
-    client.on("error", () => resolve(false));
+    client.on("error", ({ code }: NodeJS.ErrnoException) =>
+      resolve(["ECONNREFUSED", "ENOENT", "ENOTSOCK"].includes(code ?? "")),
+    );
   });
 }

@@ -123,9 +123,9 @@ View or update global config. Changes persist across sessions.
 ```
 
 - **voice** — Toggle voice narration on/off
-- **showBubbles** — Toggle explanation bubbles on/off
+- **showBubbles** — Toggle explanation bubbles on/off. With them off, the code is still opened, highlighted and read out
 - **autoplay** — Auto-advance to next step after narration finishes. With voice off, the tour waits for Next
-- **autoplayDelay** — Extra delay in ms after narration (additive)
+- **autoplayDelay** — Extra wait in ms after a step has been read out, before autoplay moves on. Any control ends it early
 
 ### Keyboard Shortcuts
 
@@ -154,9 +154,9 @@ TTS runs in the VS Code extension, not the MCP server. Keyboard shortcuts trigge
 
 ### Finding the editor window
 
-Each window's extension listens on a socket named after the window's first workspace folder, and leaves a link to it for each of its other folders.
+Each window's extension listens on a socket of its own, and leaves a link to it for each of its workspace folders. The server finds windows through those links.
 
-A request that shows files goes to the window open on one of their parent folders, the nearest one first. A tour prefers a window that holds all of its steps, and its controls (`next`, `stop`, status and the rest) go to the window it started in.
+A request that shows files goes to the window open on one of their parent folders, the nearest one first. If several windows have that folder open, such as VS Code and Cursor on the same project, the one you used last comes first. A tour prefers a window that holds all of its steps, and its controls (`next`, `stop`, status and the rest) go to the window it started in. If the same session then explains something in another window, the tour is paused, so that they don't read over each other.
 
 For a request without files, the server tries these in order, walking up from each folder:
 
@@ -185,7 +185,7 @@ A socket nothing listens on, such as one a crashed window left behind, is skippe
 
 - Check that the extension is installed: `cursor --list-extensions | grep walkthrough` (or `code --list-extensions`).
 - Opening a window should show "Walkthrough bridge listening on …". If it doesn't, reload the window.
-- `ls /tmp/walkthrough-bridge-*.sock` lists the sockets of open windows, and any that crashed windows left behind. The error's `otherSockets` counts them all. Names with `-in-` are links for a window's other folders, and aren't counted.
+- `ls -l /tmp/walkthrough-bridge-*.sock` lists the sockets of open windows and the links that lead to them. A crashed window's files stay until the next window opens. The error's `otherSockets` counts the sockets, not the links.
 - Pass absolute file paths inside a folder open in the editor. If a request without files fails, set `WALKTHROUGH_WORKSPACE` as shown above.
 
 **"Could not reach VS Code"** means a socket exists but nothing answers on it, which is what a closed or crashed window leaves behind. The error lists those sockets in `unreachable`. Reload the editor window to restart the bridge.

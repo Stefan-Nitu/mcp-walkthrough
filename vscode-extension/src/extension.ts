@@ -26,8 +26,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   const folders = () =>
     (vscode.workspace.workspaceFolders ?? []).map(({ uri }) => uri.fsPath);
-  const [firstFolder] = folders();
-  if (!firstFolder) {
+  if (folders().length === 0) {
     vscode.window.showWarningMessage(
       "Walkthrough bridge: no workspace folder open",
     );
@@ -94,6 +93,11 @@ export function activate(context: vscode.ExtensionContext) {
           data.line as number,
           data.endLine as number | undefined,
         );
+        return { ok: true };
+
+      case "/quiet":
+        walkthrough.pause();
+        stopSpeaking(); // for an explanation
         return { ok: true };
 
       case "/clear":
@@ -175,7 +179,7 @@ export function activate(context: vscode.ExtensionContext) {
     },
   });
 
-  openBridgeSocket(firstFolder, onRequest)
+  openBridgeSocket(onRequest)
     .then((opened) => {
       // The window can close before its socket is open.
       if (closed) {
@@ -183,13 +187,18 @@ export function activate(context: vscode.ExtensionContext) {
         return;
       }
       socket = opened;
-      // Changing the first folder restarts the extension, so only the others
-      // can change while it runs.
-      const linkOthers = () => opened.linkFolders(folders().slice(1));
+      const linkFolders = () => opened.linkFolders(folders());
+      const noteFocus = () => {
+        if (vscode.window.state.focused) opened.markUsed();
+      };
+      // A window reopened in the background can claim the focus at first.
+      const firstLook = setTimeout(noteFocus, 1_000);
       context.subscriptions.push(
-        vscode.workspace.onDidChangeWorkspaceFolders(linkOthers),
+        vscode.workspace.onDidChangeWorkspaceFolders(linkFolders),
+        vscode.window.onDidChangeWindowState(noteFocus),
+        { dispose: () => clearTimeout(firstLook) },
       );
-      linkOthers();
+      linkFolders();
       vscode.window.showInformationMessage(
         `Walkthrough bridge listening on ${opened.path}`,
       );
