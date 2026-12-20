@@ -155,6 +155,21 @@ describe("WalkthroughCoordinator", () => {
       await expectNothing(pull);
     });
 
+    test("waits on a step shown without voice, even if voice is turned on meanwhile", async () => {
+      // Arrange
+      const config = makeConfig({ voiceEnabled: false, autoplay: true })();
+      const { sut, pull } = makeSUT(() => config);
+      sut.start([makeStep(), makeStep()]);
+      await pull();
+
+      // Act
+      config.voiceEnabled = true;
+      sut.next("auto");
+
+      // Assert
+      await expectNothing(pull);
+    });
+
     test("leaves a step on a single Next when voice is off", async () => {
       // Arrange
       const { sut, pull } = makeSUT(

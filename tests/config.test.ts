@@ -26,7 +26,10 @@ describe("settings", () => {
          const editor = await import("./vscode-extension/src/config.ts");
          ${script}`,
       ],
-      { cwd: join(import.meta.dir, ".."), env: { ...process.env, HOME: home } },
+      {
+        cwd: join(import.meta.dir, ".."),
+        env: { ...process.env, HOME: home, USERPROFILE: home },
+      },
     );
     return JSON.parse(stdout.toString());
   }

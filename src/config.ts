@@ -1,4 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { logger } from "./utils/logger.js";
@@ -40,7 +46,10 @@ export function getConfig(): WalkthroughConfig {
 function save(cfg: WalkthroughConfig): void {
   try {
     mkdirSync(CONFIG_DIR, { recursive: true });
-    writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+    // Another process must never read a half-written file.
+    const draft = `${CONFIG_PATH}.${process.pid}`;
+    writeFileSync(draft, JSON.stringify(cfg, null, 2));
+    renameSync(draft, CONFIG_PATH);
   } catch (err) {
     logger.warn({ err }, "Failed to save walkthrough config");
   }
