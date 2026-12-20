@@ -83,8 +83,11 @@ async function speakEdgeTts(
 ): Promise<void> {
   const tts = await getEdgeTts(voice);
   if (!edgeTtsDir) throw new Error("Edge TTS dir not initialized");
-  // The text is sent as XML, and the service hangs up on a bare & or <.
-  const xml = text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  // The text is sent as XML, and the service hangs up when it isn't valid.
+  const xml = text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
   // macOS clears old temp folders while the editor stays open.
   mkdirSync(edgeTtsDir, { recursive: true });
   // Every clip is named audio.mp3, so one still being made when the next starts
@@ -97,7 +100,9 @@ async function speakEdgeTts(
       await runProcess(...playerArgs);
     }
   } finally {
-    rmSync(clipDir, { recursive: true, force: true });
+    try {
+      rmSync(clipDir, { recursive: true, force: true });
+    } catch {}
   }
 }
 

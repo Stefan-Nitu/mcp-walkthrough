@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { cleanupTts, speak, stopSpeaking } from "../vscode-extension/src/tts";
 
 // Once built, the extension has its own copy of the voice package.
@@ -73,8 +73,13 @@ describe("narration", () => {
     spyOn(MsEdgeTTS.prototype, "toFile").mockImplementation(
       (folder: string, xml: string) =>
         new Promise((resolve, reject) => {
-          if (/<|&(?!amp;|lt;)/.test(xml)) return reject(new Error("closed"));
-          const spoken = xml.replaceAll("&lt;", "<").replaceAll("&amp;", "&");
+          if (/<|]]>|&(?!amp;|lt;|gt;)/.test(xml)) {
+            return reject(new Error("closed"));
+          }
+          const spoken = xml
+            .replaceAll("&lt;", "<")
+            .replaceAll("&gt;", ">")
+            .replaceAll("&amp;", "&");
           const audioFilePath = join(folder, "audio.mp3");
           const respond = () => {
             writeFileSync(audioFilePath, spoken);
@@ -97,12 +102,34 @@ describe("narration", () => {
     makeVoiceService();
 
     // Act
-    await speak("Both a && b must hold, for a Map<string, number>.", VOICE);
+    await speak("Both a && b, a Map<string, number>, and x[y[0]]>z.", VOICE);
 
     // Assert
     expect(heard()).toEqual([
-      "Both a && b must hold, for a Map<string, number>.",
+      "Both a && b, a Map<string, number>, and x[y[0]]>z.",
     ]);
+  });
+
+  test("reads a line once even when its clip can't be deleted", async () => {
+    // Arrange
+    makeVoiceService();
+    let clips = "";
+    spyOn(MsEdgeTTS.prototype, "toFile").mockImplementation(
+      async (folder: string) => {
+        clips = dirname(folder);
+        const audioFilePath = join(folder, "audio.mp3");
+        writeFileSync(audioFilePath, "A line.");
+        chmodSync(clips, 0o555); // nothing in here can be deleted
+        return { audioFilePath };
+      },
+    );
+
+    // Act
+    await speak("A line.", VOICE);
+    chmodSync(clips, 0o755);
+
+    // Assert
+    expect(heard()).toEqual(["A line."]);
   });
 
   test("keeps the chosen voice after its temp folder is cleared", async () => {
