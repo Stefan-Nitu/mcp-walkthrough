@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { getConfig } from "./config";
 import { openFileAtLine } from "./editor";
 
 function sanitize(text: string): string {
@@ -58,6 +59,7 @@ export function createExplanations(
       startChar,
       endChar,
     );
+    if (!getConfig().showBubbles) return;
 
     const uri = vscode.Uri.file(filePath);
     const startLine = Math.max(0, line - 1);

@@ -123,9 +123,9 @@ View or update global config. Changes persist across sessions.
 ```
 
 - **voice** — Toggle voice narration on/off
-- **showBubbles** — Toggle explanation bubbles on/off
+- **showBubbles** — Toggle explanation bubbles on/off. With them off, the code is still opened, highlighted and read out
 - **autoplay** — Auto-advance to next step after narration finishes. With voice off, the tour waits for Next
-- **autoplayDelay** — Extra delay in ms after narration (additive)
+- **autoplayDelay** — Extra wait in ms after a step has been read out, before autoplay moves on. Any control ends it early
 
 ### Keyboard Shortcuts
 
@@ -154,9 +154,9 @@ TTS runs in the VS Code extension, not the MCP server. Keyboard shortcuts trigge
 
 ### Finding the editor window
 
-Each window's extension listens on a socket named after the window's first workspace folder, and leaves a link to it for each of its other folders.
+Each window's extension listens on a socket named after the window's first workspace folder, and leaves a link to it for each of its other folders. If other windows already have that name, a number is added to it.
 
-A request that shows files goes to the window open on one of their parent folders, the nearest one first. A tour prefers a window that holds all of its steps, and its controls (`next`, `stop`, status and the rest) go to the window it started in.
+A request that shows files goes to the window open on one of their parent folders, the nearest one first. If several windows have that folder open, such as VS Code and Cursor on the same project, the one you used last comes first. A tour prefers a window that holds all of its steps, and its controls (`next`, `stop`, status and the rest) go to the window it started in.
 
 For a request without files, the server tries these in order, walking up from each folder:
 
