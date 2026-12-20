@@ -206,9 +206,7 @@ function requestSocket(
   });
 }
 
-// Two tours would narrate over each other. The old one is stopped first because
-// one window can listen on several sockets, and a stop sent to it afterwards
-// would end the new tour.
+// Two tours would narrate over each other, so the old one is stopped first.
 async function stopTourElsewhere(socketPath: string): Promise<void> {
   if (!tourSocket || tourSocket === socketPath) return;
   const body = JSON.stringify({ action: "stop" });
@@ -255,7 +253,7 @@ async function socketRequest(
     error: NO_SOCKET_ERROR,
     searched,
     otherSockets,
-    hint: `${elsewhere}The bridge listens for the editor window's first workspace folder. Pass absolute file paths inside that folder, or set WALKTHROUGH_WORKSPACE to it in the MCP server's env.`,
+    hint: `${elsewhere}The bridge finds an editor window by its workspace folders. Pass absolute file paths inside one of them, or set WALKTHROUGH_WORKSPACE to one in the MCP server's env.`,
   };
 }
 

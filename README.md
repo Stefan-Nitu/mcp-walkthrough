@@ -147,14 +147,14 @@ AI Agent  →  MCP Server (stdio)  →  Unix socket  →  VS Code Extension  →
 1. Agent calls walkthrough tools via MCP
 2. MCP server sends steps to VS Code extension via workspace-specific Unix socket
 3. Extension shows bubbles, moves selection, narrates with TTS (Edge TTS + native fallback)
-4. Each workspace folder gets its own socket — multiple windows work independently, and multi-root workspaces work in every folder
+4. Each VS Code window gets its own socket — multiple windows work independently, and a multi-root window is found from any of its folders
 5. Focus stays in your terminal — code appears in the editor beside it
 
 TTS runs in the VS Code extension, not the MCP server. Keyboard shortcuts trigger the same narration path as MCP tool calls.
 
 ### Finding the editor window
 
-Each window's extension listens on a socket named after the window's first workspace folder. Tour controls such as `next`, `stop` and status go to the window running the tour. For every other request, the server looks for that socket by walking up from each of these, in order:
+Each window's extension listens on a socket named after the window's first workspace folder, and leaves a link to it for each of its other folders. Tour controls such as `next`, `stop` and status go to the window running the tour. For every other request, the server looks for that socket by walking up from each of these, in order:
 
 - the folders of the files the request shows, so a request reaches the window that holds its files; a tour prefers a window that holds all of its steps
 - the window that showed something last
@@ -182,8 +182,8 @@ A socket nothing listens on, such as one a crashed window left behind, is skippe
 
 - Check that the extension is installed: `cursor --list-extensions | grep walkthrough` (or `code --list-extensions`).
 - Opening a window should show "Walkthrough bridge listening on …". If it doesn't, reload the window.
-- `ls /tmp/walkthrough-bridge-*.sock` lists the sockets of open windows. The error's `otherSockets` counts them.
-- Pass absolute file paths inside the folder open in the editor, or set `WALKTHROUGH_WORKSPACE` as shown above.
+- `ls /tmp/walkthrough-bridge-*.sock` lists the sockets of open windows. The error's `otherSockets` counts them. Names with `-in-` are links for a window's other folders.
+- Pass absolute file paths inside a folder open in the editor, or set `WALKTHROUGH_WORKSPACE` as shown above.
 
 **"Could not reach VS Code"** means a socket exists but nothing answers on it, which is what a closed or crashed window leaves behind. The error lists those sockets in `unreachable`. Reload the editor window to restart the bridge.
 

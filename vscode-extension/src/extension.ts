@@ -1,6 +1,6 @@
 import type * as http from "node:http";
 import * as vscode from "vscode";
-import { createBridgeSockets } from "./bridge-sockets";
+import { openBridgeSocket } from "./bridge-sockets";
 import { getConfig, updateConfig } from "./config";
 import { assertInWorkspace, getSelection, openFileAtLine } from "./editor";
 import { createExplanations } from "./explanations";
@@ -18,7 +18,10 @@ export function activate(context: vscode.ExtensionContext) {
   const walkthrough = createWalkthrough(context, explanations, getConfig, log);
   walkthroughInstance = walkthrough;
 
-  if (!vscode.workspace.workspaceFolders?.length) {
+  const folders = () =>
+    (vscode.workspace.workspaceFolders ?? []).map(({ uri }) => uri.fsPath);
+  const [firstFolder] = folders();
+  if (!firstFolder) {
     vscode.window.showWarningMessage(
       "Walkthrough bridge: no workspace folder open",
     );
@@ -126,7 +129,7 @@ export function activate(context: vscode.ExtensionContext) {
     }
   }
 
-  const sockets = createBridgeSockets(async (req, res) => {
+  const onRequest: http.RequestListener = async (req, res) => {
     if (req.method !== "POST" && req.method !== "GET") {
       res.writeHead(405);
       res.end();
@@ -151,28 +154,27 @@ export function activate(context: vscode.ExtensionContext) {
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: String(err) }));
     }
-  });
+  };
 
-  async function listenForFolders() {
-    const folders = vscode.workspace.workspaceFolders ?? [];
-    const { opened, errors } = await sockets.listenFor(
-      folders.map((folder) => folder.uri.fsPath),
-    );
-    if (opened.length > 0) {
-      vscode.window.showInformationMessage(
-        `Walkthrough bridge listening on ${opened.join(", ")}`,
+  openBridgeSocket(firstFolder, onRequest)
+    .then((socket) => {
+      // Changing the first folder restarts the extension, so only the others
+      // can change while it runs.
+      const linkOthers = () => socket.linkFolders(folders().slice(1));
+      context.subscriptions.push(
+        { dispose: () => socket.close() },
+        vscode.workspace.onDidChangeWorkspaceFolders(linkOthers),
       );
-    }
-    for (const err of errors) {
-      vscode.window.showErrorMessage(`Walkthrough bridge: ${err.message}`);
-    }
-  }
-
-  listenForFolders();
-  context.subscriptions.push(
-    vscode.workspace.onDidChangeWorkspaceFolders(listenForFolders),
-    { dispose: () => sockets.close() },
-  );
+      linkOthers();
+      vscode.window.showInformationMessage(
+        `Walkthrough bridge listening on ${socket.path}`,
+      );
+    })
+    .catch((err: Error) => {
+      vscode.window.showErrorMessage(
+        `Walkthrough bridge failed to start: ${err.message}`,
+      );
+    });
 }
 
 export function deactivate() {
