@@ -1,0 +1,145 @@
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import * as http from "node:http";
+import { join } from "node:path";
+import { socketCandidates } from "../src/socket";
+
+const EXTENSION = join(import.meta.dir, "../vscode-extension/src");
+const APP = `/walkthrough-test-${process.pid}/app`;
+const DOCS = `/walkthrough-test-${process.pid}/docs`;
+
+const disposable = { dispose() {} };
+const editor = {
+  folders: [] as string[],
+  onFoldersChanged: () => {},
+  shown: [] as string[],
+};
+
+// Stands in for the parts of the VS Code API that the extension uses.
+class Range {
+  start: object;
+  end: object;
+  constructor(line: number, character: number, endLine: number, end: number) {
+    this.start = { line, character };
+    this.end = { line: endLine, character: end };
+  }
+}
+mock.module("vscode", () => ({
+  Range,
+  Selection: class {},
+  TextEditorRevealType: {},
+  StatusBarAlignment: {},
+  Uri: { file: (fsPath: string) => ({ fsPath }) },
+  comments: { createCommentController: () => disposable },
+  commands: { registerCommand: () => disposable, executeCommand() {} },
+  window: {
+    createOutputChannel: () => ({ ...disposable, info() {}, error() {} }),
+    createStatusBarItem: () => ({ ...disposable, show() {}, hide() {} }),
+    showInformationMessage() {},
+    showErrorMessage() {},
+    showTextDocument: async ({ uri }: { uri: { fsPath: string } }) => {
+      editor.shown.push(uri.fsPath);
+      return { revealRange() {} };
+    },
+  },
+  workspace: {
+    get workspaceFolders() {
+      return editor.folders.map((fsPath) => ({ uri: { fsPath } }));
+    },
+    onDidChangeWorkspaceFolders: (listener: () => void) => {
+      editor.onFoldersChanged = listener;
+      return disposable;
+    },
+    openTextDocument: async (uri: object) => ({
+      uri,
+      lineAt: () => ({ text: "" }),
+    }),
+  },
+}));
+// The developer's own settings would apply otherwise, voice included.
+mock.module(join(EXTENSION, "config.ts"), () => ({
+  getConfig: () => ({ voiceEnabled: false, autoplay: false }),
+  updateConfig() {},
+}));
+// By path, because the types for "vscode" aren't installed in every checkout.
+const { activate } = await import(join(EXTENSION, "extension.ts"));
+
+describe("extension", () => {
+  const context = { subscriptions: [] as { dispose(): void }[] };
+
+  async function openWindow(folders: string[]) {
+    editor.folders = folders;
+    editor.shown = [];
+    activate(context);
+    while (socketCandidates([APP]).length === 0) await Bun.sleep(1);
+  }
+
+  afterEach(() => {
+    for (const item of context.subscriptions.splice(0)) item.dispose();
+  });
+
+  // Finds the window from a folder, as the MCP server does.
+  function send(
+    endpoint: string,
+    data: object = {},
+    from = APP,
+  ): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          socketPath: socketCandidates([from])[0],
+          path: endpoint,
+          method: "POST",
+          agent: false,
+        },
+        async (res) => {
+          let body = "";
+          for await (const chunk of res) body += chunk;
+          resolve(JSON.parse(body));
+        },
+      );
+      req.on("error", reject);
+      req.end(JSON.stringify(data));
+    });
+  }
+
+  test("shows a file from any workspace folder", async () => {
+    // Arrange
+    await openWindow([APP, DOCS]);
+    const file = `${DOCS}/guide.ts`;
+
+    // Act
+    const result = await send("/open", { file, line: 1 });
+
+    // Assert
+    expect(result).toEqual({ ok: true });
+    expect(editor.shown).toEqual([file]);
+  });
+
+  test("is found from a folder added while it is open", async () => {
+    // Arrange
+    await openWindow([APP]);
+
+    // Act
+    editor.folders = [APP, DOCS];
+    editor.onFoldersChanged();
+
+    // Assert
+    expect(socketCandidates([DOCS])).toEqual(socketCandidates([APP]));
+  });
+
+  test("refuses a tour with a file outside the workspace", async () => {
+    // Arrange
+    await openWindow([APP]);
+    const steps = [
+      { file: `${APP}/index.ts`, line: 1, explanation: "Inside." },
+      { file: "/elsewhere/other.ts", line: 1, explanation: "Outside." },
+    ];
+
+    // Act
+    const result = await send("/walkthrough", { steps });
+
+    // Assert
+    expect(result.error).toContain("/elsewhere/other.ts");
+    expect(await send("/walkthrough/status")).toMatchObject({ active: false });
+  });
+});
