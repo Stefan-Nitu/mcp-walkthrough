@@ -479,6 +479,34 @@ describe("WalkthroughCoordinator", () => {
       });
     }
 
+    test("passes over a highlight with nothing to read out", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT();
+      sut.start([
+        makeStep({
+          highlights: [
+            { line: 1, narration: "First." },
+            { line: 2, narration: "```\ncode\n```" },
+            { line: 3, narration: "Third." },
+          ],
+        }),
+      ]);
+      for (let i = 0; i < 3; i++) {
+        await pull();
+        sut.next("auto");
+      }
+      await pull(); // third highlight
+
+      // Act
+      sut.prev("manual");
+
+      // Assert
+      expect(await pull()).toMatchObject({
+        phase: "highlight",
+        selection: { line: 1 },
+      });
+    });
+
     test("goes to the intro when voice is off, since the tour waits there", async () => {
       // Arrange
       const { sut, pull } = makeSUT(makeConfig({ voiceEnabled: false }));
