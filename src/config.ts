@@ -1,4 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { logger } from "./utils/logger.js";
@@ -22,7 +28,8 @@ const DEFAULTS: WalkthroughConfig = {
   autoplayDelay: 0,
 };
 
-function load(): WalkthroughConfig {
+// Read every time, because editor windows and other sessions change it too.
+export function getConfig(): WalkthroughConfig {
   try {
     if (existsSync(CONFIG_PATH)) {
       const parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf-8"));
@@ -39,19 +46,17 @@ function load(): WalkthroughConfig {
 function save(cfg: WalkthroughConfig): void {
   try {
     mkdirSync(CONFIG_DIR, { recursive: true });
-    writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+    // Another process must never read a half-written file.
+    const draft = `${CONFIG_PATH}.${process.pid}`;
+    writeFileSync(draft, JSON.stringify(cfg, null, 2));
+    renameSync(draft, CONFIG_PATH);
   } catch (err) {
     logger.warn({ err }, "Failed to save walkthrough config");
   }
 }
 
-const config = load();
-
-export function getConfig(): WalkthroughConfig {
-  return { ...config };
-}
-
 export function updateConfig(opts: Partial<WalkthroughConfig>): void {
+  const config = getConfig();
   if (opts.voice !== undefined) config.voice = opts.voice;
   if (opts.voiceEnabled !== undefined) config.voiceEnabled = opts.voiceEnabled;
   if (opts.showBubbles !== undefined) config.showBubbles = opts.showBubbles;

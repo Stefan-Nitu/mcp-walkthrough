@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import type { Explanations } from "./explanations";
-import { speak, stopSpeaking } from "./tts";
+import { speak, stopSpeaking, untilStopped } from "./tts";
 import {
   type ControlResult,
   createWalkthroughCoordinator,
@@ -65,6 +65,9 @@ export function createWalkthrough(
   })();
 
   async function renderState(state: WalkthroughState) {
+    // Opening a file takes a moment, and the user can move on in the meantime.
+    const isCurrent = untilStopped();
+
     void vscode.commands.executeCommand(
       "setContext",
       "walkthrough.active",
@@ -120,7 +123,7 @@ export function createWalkthrough(
       statusBarItem.hide();
     }
 
-    if (state.speak) {
+    if (state.speak && isCurrent()) {
       log.info(`speaking: "${state.speak.slice(0, 50)}..."`);
       await speak(state.speak, getConfig().voice);
       log.info("speak done");
@@ -129,8 +132,8 @@ export function createWalkthrough(
 
   function start(steps: WalkthroughStep[]): Result {
     log.info(`start: ${steps.length} steps`);
+    coordinator.start(steps); // throws when it refuses the tour
     stopSpeaking();
-    coordinator.start(steps);
     return { active: true, currentStep: 0, totalSteps: steps.length };
   }
 
@@ -167,6 +170,8 @@ export function createWalkthrough(
 
   function resume(): Result {
     log.info("resume");
+    const { active, paused } = coordinator.status();
+    if (active && !paused) return status();
     return control(coordinator.resume());
   }
 

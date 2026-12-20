@@ -93,12 +93,14 @@ export function createWalkthroughCoordinator(
   let paused = false;
   // The shell owes one next("auto") for every playing state it was handed.
   let autoPending = false;
+  let spoke = false; // whether the last state it was handed had a line to read
 
   let latest: WalkthroughState | null = null;
   let waiting: ((value: WalkthroughState) => void) | null = null;
 
   function deliver(state: WalkthroughState): WalkthroughState {
     autoPending = !state.paused;
+    spoke = Boolean(state.speak);
     return state;
   }
 
@@ -270,8 +272,12 @@ export function createWalkthroughCoordinator(
       }
       if (phase === "idle") {
         if (!autoplay) return;
-      } else if (!voiceEnabled || (onLastPosition() && isSilent())) {
-        // With nothing narrated there is no end of it to advance from.
+      } else if (
+        !voiceEnabled ||
+        (!spoke && (onLastPosition() || !isSilent()))
+      ) {
+        // With nothing narrated there is no end of it to advance from. That
+        // includes a line that wasn't read because voice was off until now.
         return;
       }
     } else {
@@ -310,7 +316,6 @@ export function createWalkthroughCoordinator(
 
   function prev(type: "manual" | "auto") {
     if (phase === "inactive") return;
-    const wasPaused = paused;
     if (type === "manual") takeManualControl();
 
     if (phase === "highlight") {
@@ -320,14 +325,10 @@ export function createWalkthroughCoordinator(
         phase = "show";
       }
     } else {
-      // idle or show → jump to previous step's show
-      if (stepIndex > 0) {
-        stepIndex--;
-        phase = "show";
-        highlightIndex = 0;
-      } else if (!wasPaused) {
-        return;
-      }
+      // idle or show → jump to previous step's show, or replay the first step
+      stepIndex = Math.max(0, stepIndex - 1);
+      phase = "show";
+      highlightIndex = 0;
     }
 
     log(`prev(${type}): step=${stepIndex} phase=${phase} hl=${highlightIndex}`);

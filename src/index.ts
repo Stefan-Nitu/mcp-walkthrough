@@ -282,14 +282,12 @@ server.registerTool(
       const toAudition = args.locale
         ? filtered
         : filtered.filter((v) => v.locale === "en-US");
-      const originalVoice = getConfig().voice;
       const played: string[] = [];
       const onAbort = () => stopSpeaking();
       extra.signal?.addEventListener("abort", onAbort);
       for (const v of toAudition) {
         if (extra.signal?.aborted) break;
         if (v.name.includes("Multilingual")) continue;
-        updateConfig({ voice: v.name });
         const name = v.name
           .replace(/Neural$/, "")
           .replace(/^[\w]+-[\w]+-/, "")
@@ -301,7 +299,6 @@ server.registerTool(
         played.push(v.name);
       }
       extra.signal?.removeEventListener("abort", onAbort);
-      updateConfig({ voice: originalVoice });
       stopSpeaking();
       return {
         content: [
@@ -310,7 +307,7 @@ server.registerTool(
             text: JSON.stringify({
               ok: true,
               auditioned: played,
-              currentVoice: originalVoice,
+              currentVoice: getConfig().voice,
             }),
           },
         ],
