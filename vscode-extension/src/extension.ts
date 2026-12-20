@@ -4,7 +4,13 @@ import { type BridgeSocket, openBridgeSocket } from "./bridge-sockets";
 import { getConfig, updateConfig } from "./config";
 import { assertInWorkspace, getSelection, openFileAtLine } from "./editor";
 import { createExplanations } from "./explanations";
-import { cleanupTts, speak, stripMarkdown } from "./tts";
+import {
+  cleanupTts,
+  speak,
+  stopSpeaking,
+  stripMarkdown,
+  untilStopped,
+} from "./tts";
 import type { WalkthroughStep } from "./walkthrough";
 import { createWalkthrough } from "./walkthrough";
 
@@ -44,6 +50,8 @@ export function activate(context: vscode.ExtensionContext) {
         return { ok: true };
 
       case "/explain": {
+        stopSpeaking();
+        const isCurrent = untilStopped();
         await explanations.show(
           data.file as string,
           data.line as number,
@@ -56,15 +64,17 @@ export function activate(context: vscode.ExtensionContext) {
         const highlights = data.highlights as
           | { line: number; endLine?: number; narration: string }[]
           | undefined;
-        if (getConfig().voiceEnabled) {
+        if (getConfig().voiceEnabled && isCurrent()) {
           if (highlights && highlights.length > 0) {
             (async () => {
               for (const hl of highlights) {
+                if (!isCurrent()) return;
                 await explanations.highlight(
                   data.file as string,
                   hl.line,
                   hl.endLine,
                 );
+                if (!isCurrent()) return;
                 await speak(stripMarkdown(hl.narration), getConfig().voice);
               }
             })().catch(() => {});

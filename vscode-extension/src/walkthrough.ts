@@ -132,8 +132,8 @@ export function createWalkthrough(
 
   function start(steps: WalkthroughStep[]): Result {
     log.info(`start: ${steps.length} steps`);
+    coordinator.start(steps); // throws when it refuses the tour
     stopSpeaking();
-    coordinator.start(steps);
     return { active: true, currentStep: 0, totalSteps: steps.length };
   }
 
@@ -170,6 +170,8 @@ export function createWalkthrough(
 
   function resume(): Result {
     log.info("resume");
+    const { active, paused } = coordinator.status();
+    if (active && !paused) return status();
     return control(coordinator.resume());
   }
 
