@@ -2,6 +2,7 @@ import { execSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import * as http from "node:http";
 import { dirname, join } from "node:path";
+import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { resolveAllCodeClis } from "./code-cli.js";
 import { allBridgeSockets, socketCandidates } from "./socket.js";
@@ -58,7 +59,7 @@ type BridgeResult = Record<string, unknown>;
 
 export let bridgeAvailable: boolean | null = null;
 let tourSocket: string | null = null;
-let shownSockets: string[] = []; // windows that showed something, latest first
+let shownSockets: string[] = []; // windows shown in since the last clear, latest first
 let rootDirs: string[] = [];
 
 export function resetBridgeState(): void {
@@ -82,58 +83,56 @@ const NO_SOCKET_ERROR =
 const UNREACHABLE_ERROR =
   "Could not reach VS Code. Make sure VS Code is open and reload the window if you just installed mcp-walkthrough.";
 
-// What connecting to a socket file nobody listens on fails with: a regular
-// file, a file removed since it was listed, or one a crashed window left behind.
+// No endpoint waits for narration to finish, so a window this slow is frozen.
+const REQUEST_TIMEOUT_MS = 10_000;
+
+// What connecting to a socket fails with when none of the user's windows listen
+// on it: a regular file, a file removed since it was listed, one a crashed
+// window left behind, or another user's window.
 // Bun reports all of these as FailedToOpenSocket rather than the errno.
 const DEAD_SOCKET_CODES = new Set([
   "ENOTSOCK",
   "ENOENT",
   "ECONNREFUSED",
+  "EACCES",
   "FailedToOpenSocket",
 ]);
 
-// The files being shown name their window most reliably, so their folders come
-// first; the server's own working directory is often not the workspace at all
-// (Cursor starts global MCP servers in the home directory).
 function findSockets(
   endpoint: string,
-  hintFiles: string[],
+  files: string[],
 ): {
   searched: string[];
   candidates: string[];
 } {
-  // Any other window would report on, or stop, a tour that isn't this one.
-  if (tourSocket && endpoint.startsWith("/walkthrough/")) {
-    return { searched: [], candidates: [tourSocket] };
+  // A window only shows files in its own folders, so no other window is tried.
+  // A tour prefers a window that holds every step over the one nearest its first.
+  if (files.length > 0) {
+    const dirs = files.map((file) => dirname(file));
+    const perFile = dirs.map((dir) => socketCandidates([dir]));
+    const nearest = perFile.flat();
+    const holdingAll = nearest.filter((path) =>
+      perFile.every((sockets) => sockets.includes(path)),
+    );
+    return { searched: dirs, candidates: [...holdingAll, ...nearest] };
   }
 
-  const hintDirs = hintFiles.map((file) => dirname(file));
-  const fallbackDirs: string[] = [];
+  // The server's own working directory comes last, because it is often not the
+  // workspace at all (Cursor starts global MCP servers in the home directory).
+  const dirs: string[] = [];
   const workspace = process.env.WALKTHROUGH_WORKSPACE;
-  if (workspace) fallbackDirs.push(workspace);
-  fallbackDirs.push(...rootDirs, process.cwd());
+  if (workspace) dirs.push(workspace);
+  dirs.push(...rootDirs, process.cwd());
 
-  // A window only shows files in its own folders, so a tour prefers a window
-  // that holds every step over the one nearest its first step.
-  const socketsPerFile = hintDirs.map((dir) => socketCandidates([dir]));
-  const nearest = socketsPerFile.flat();
-  const holdingAll = nearest.filter((path) =>
-    socketsPerFile.every((sockets) => sockets.includes(path)),
-  );
-
+  const project = socketCandidates(dirs);
   const shown = shownSockets.filter((path) => existsSync(path));
-  const project = socketCandidates(fallbackDirs);
-  const candidates = [
-    ...holdingAll,
-    ...nearest,
-    // The user selects code in their project's window, wherever files were shown.
-    ...(endpoint === "/selection"
-      ? [...project, ...shown]
-      : [...shown, ...project]),
-  ];
   return {
-    searched: [...new Set([...hintDirs, ...fallbackDirs])],
-    candidates: [...new Set(candidates)],
+    searched: dirs,
+    // The user selects code in their project's window, wherever files were shown.
+    candidates:
+      endpoint === "/selection"
+        ? [...project, ...shown]
+        : [...shown, ...project],
   };
 }
 
@@ -150,6 +149,7 @@ function requestSocket(
       {
         socketPath,
         agent: false,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         path: endpoint,
         method: "POST",
         headers: {
@@ -158,18 +158,11 @@ function requestSocket(
         },
       },
       (res) => {
-        let responseData = "";
-        res.on("data", (chunk: Buffer) => {
-          responseData += chunk.toString();
-        });
-        res.on("end", () => {
-          bridgeAvailable = true;
-          try {
-            resolve(JSON.parse(responseData) as BridgeResult);
-          } catch {
-            resolve({ ok: false, error: "Invalid response from bridge" });
-          }
-        });
+        bridgeAvailable = true;
+        json(res).then(
+          (result) => resolve(result as BridgeResult),
+          () => resolve({ ok: false, error: "Invalid response from bridge" }),
+        );
       },
     );
 
@@ -195,29 +188,37 @@ function requestSocket(
 // would end the new tour.
 async function stopTourElsewhere(socketPath: string): Promise<void> {
   if (!tourSocket || tourSocket === socketPath) return;
-  const body = JSON.stringify({ action: "stop" });
-  await requestSocket(tourSocket, "/walkthrough/navigate", body);
+  const next = await requestSocket(socketPath, "/ping", "{}");
+  if (next?.ok) await navigateWalkthrough("stop");
 }
 
 async function socketRequest(
   endpoint: string,
   data: Record<string, unknown> = {},
-  hintFiles: string[] = [],
+  files: string[] = [],
 ): Promise<BridgeResult> {
-  const { searched, candidates } = findSockets(endpoint, hintFiles);
+  const found = findSockets(endpoint, files);
+  const searched = [...new Set(found.searched)];
+  const candidates = [...new Set(found.candidates)];
   const body = JSON.stringify(data);
+  let noSelection: BridgeResult | null = null;
 
   for (const socketPath of candidates) {
     if (endpoint === "/walkthrough") await stopTourElsewhere(socketPath);
     const result = await requestSocket(socketPath, endpoint, body);
     if (!result) continue;
-    if (hintFiles.length > 0 && !result.error) {
+    if (endpoint === "/selection" && result.error) {
+      noSelection ??= result;
+      continue;
+    }
+    if (files.length > 0 && !result.error) {
       const others = shownSockets.filter((path) => path !== socketPath);
       shownSockets = [socketPath, ...others];
       if (endpoint === "/walkthrough") tourSocket = socketPath;
     }
     return result;
   }
+  if (noSelection) return noSelection;
 
   if (candidates.length > 0) {
     return {
@@ -239,8 +240,29 @@ async function socketRequest(
     error: NO_SOCKET_ERROR,
     searched,
     otherSockets,
-    hint: `${elsewhere}The bridge listens for the editor window's first workspace folder. Pass absolute file paths inside that folder, or set WALKTHROUGH_WORKSPACE to it in the MCP server's env.`,
+    hint: `${elsewhere}The bridge listens for the editor window's first workspace folder. To show a file, pass its absolute path and have that folder open in the editor. For anything else, set WALKTHROUGH_WORKSPACE to the folder in the MCP server's env.`,
   };
+}
+
+// Any other window would report on, or stop, a tour that isn't this one.
+async function tourRequest(
+  endpoint: string,
+  data: Record<string, unknown> = {},
+): Promise<BridgeResult> {
+  if (!tourSocket) return socketRequest(endpoint, data);
+  const result = await requestSocket(
+    tourSocket,
+    endpoint,
+    JSON.stringify(data),
+  );
+  const ended = !result || result.stopped || result.active === false;
+  if (ended) tourSocket = null;
+  return (
+    result ?? {
+      ok: false,
+      error: "No walkthrough is running. The window that had it was closed.",
+    }
+  );
 }
 
 export async function checkBridge(): Promise<boolean> {
@@ -307,7 +329,7 @@ export async function showExplanation(
 }
 
 export async function clearExplanations(): Promise<BridgeResult> {
-  const earlier = shownSockets.slice(1);
+  const earlier = shownSockets.splice(1);
   const result = await socketRequest("/clear");
   await Promise.all(earlier.map((path) => requestSocket(path, "/clear", "{}")));
   return result;
@@ -344,11 +366,11 @@ export async function navigateWalkthrough(
   action: string,
   step?: number,
 ): Promise<BridgeResult> {
-  return socketRequest("/walkthrough/navigate", { action, step });
+  return tourRequest("/walkthrough/navigate", { action, step });
 }
 
 export async function getWalkthroughStatus(): Promise<BridgeResult> {
-  return socketRequest("/walkthrough/status");
+  return tourRequest("/walkthrough/status");
 }
 
 export async function getSelection(): Promise<BridgeResult> {
