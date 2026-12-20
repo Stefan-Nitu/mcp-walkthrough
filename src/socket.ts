@@ -19,11 +19,15 @@ export function socketPathForDir(dir: string): string {
 // first, because the editor listens for its workspace folder, which may be
 // any ancestor of the file being shown.
 export function socketCandidates(startDirs: string[]): string[] {
+  const names = bridgeFiles();
   const found: string[] = [];
   for (const start of startDirs) {
     let dir = resolve(start);
     while (true) {
-      for (const socketPath of [socketPathForDir(dir), ...linkedSockets(dir)]) {
+      for (const socketPath of [
+        socketPathForDir(dir),
+        ...linkedSockets(dir, names),
+      ]) {
         if (!found.includes(socketPath) && existsSync(socketPath)) {
           found.push(socketPath);
         }
@@ -38,9 +42,9 @@ export function socketCandidates(startDirs: string[]): string[] {
 
 // A window's socket is named after its first folder. For each of its other
 // folders it leaves a link to that socket, named after both.
-function linkedSockets(dir: string): string[] {
+function linkedSockets(dir: string, names: string[]): string[] {
   const prefix = `${basename(socketPathForDir(dir), ".sock")}-in-`;
-  return bridgeFiles().flatMap((name) => {
+  return names.flatMap((name) => {
     if (!name.startsWith(prefix)) return [];
     try {
       return [readlinkSync(join(SOCKET_DIR, name))];
