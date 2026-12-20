@@ -444,17 +444,38 @@ describe("WalkthroughCoordinator", () => {
       expect(state.phase).toBe("show");
     });
 
-    test("no-op at first step first state", async () => {
+    test("replays the first step's intro, then carries on", async () => {
       // Arrange
       const { sut, pull } = makeSUT();
-      sut.start([makeStep()]);
-      await pull();
+      sut.start([makeStep({ highlights: undefined }), makeStep()]);
+      const intro = await pull();
+
+      // Act
+      sut.prev("manual");
+      sut.next("auto"); // end of the intro it cut off
+      const replayed = await pull();
+      sut.next("auto"); // end of the replay
+      const after = await pull();
+
+      // Assert
+      expect(replayed).toEqual(intro);
+      expect(after).toMatchObject({ stepIndex: 0, phase: "idle" });
+    });
+
+    test("replays the first step once it has finished", async () => {
+      // Arrange
+      const { sut, pull } = makeSUT(makeConfig({ autoplay: false }));
+      sut.start([makeStep({ highlights: undefined }), makeStep()]);
+      const intro = await pull();
+      sut.next("auto");
+      await pull(); // idle
+      sut.next("auto"); // rests there, autoplay is off
 
       // Act
       sut.prev("manual");
 
       // Assert
-      await expectNothing(pull);
+      expect(await pull()).toEqual(intro);
     });
   });
 

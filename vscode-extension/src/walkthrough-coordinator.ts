@@ -310,7 +310,6 @@ export function createWalkthroughCoordinator(
 
   function prev(type: "manual" | "auto") {
     if (phase === "inactive") return;
-    const wasPaused = paused;
     if (type === "manual") takeManualControl();
 
     if (phase === "highlight") {
@@ -320,14 +319,10 @@ export function createWalkthroughCoordinator(
         phase = "show";
       }
     } else {
-      // idle or show → jump to previous step's show
-      if (stepIndex > 0) {
-        stepIndex--;
-        phase = "show";
-        highlightIndex = 0;
-      } else if (!wasPaused) {
-        return;
-      }
+      // idle or show → jump to previous step's show, or replay the first step
+      stepIndex = Math.max(0, stepIndex - 1);
+      phase = "show";
+      highlightIndex = 0;
     }
 
     log(`prev(${type}): step=${stepIndex} phase=${phase} hl=${highlightIndex}`);
