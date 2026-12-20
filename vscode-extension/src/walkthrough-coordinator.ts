@@ -239,8 +239,15 @@ export function createWalkthroughCoordinator(
     return steps[stepIndex]?.highlights?.length ?? 0;
   }
 
-  function hasNarration(): boolean {
-    return Boolean(steps[stepIndex]?.explanation) || numHighlights() > 0;
+  function onLastPosition(): boolean {
+    return phase === "show"
+      ? numHighlights() === 0
+      : highlightIndex >= numHighlights() - 1;
+  }
+
+  // Voice is off, or the text here has nothing to read out, like a code block.
+  function isSilent(): boolean {
+    return !computeState().speak;
   }
 
   // Moving cuts off the narration in flight, whose auto-advance must be
@@ -253,6 +260,7 @@ export function createWalkthroughCoordinator(
   function next(type: "manual" | "auto") {
     if (type === "auto") autoPending = false;
     if (phase === "inactive") return;
+    const { autoplay, voiceEnabled } = getConfig();
 
     if (type === "auto") {
       if (paused) return;
@@ -261,13 +269,15 @@ export function createWalkthroughCoordinator(
         return;
       }
       if (phase === "idle") {
-        if (!getConfig().autoplay) return;
-      } else if (!getConfig().voiceEnabled || !hasNarration()) {
+        if (!autoplay) return;
+      } else if (!voiceEnabled || (onLastPosition() && isSilent())) {
         // With nothing narrated there is no end of it to advance from.
         return;
       }
     } else {
       takeManualControl();
+      // One press leaves the step, unless the tour would rest at its end first.
+      if (onLastPosition() && (autoplay || isSilent())) phase = "idle";
     }
 
     if (phase === "show") {
