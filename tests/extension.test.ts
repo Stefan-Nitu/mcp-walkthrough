@@ -18,6 +18,7 @@ const editor = {
   focused: false,
   opening: new Map<string, Promise<void>>(), // files that take a while to open
   shown: [] as string[],
+  focusMoves: [] as string[], // what took the keyboard away from the user
   bubbles: new Set<Bubble>(), // on screen
   voiceEnabled: false,
   showBubbles: true,
@@ -80,8 +81,18 @@ mock.module("vscode", () => ({
       },
     }),
   },
-  commands: { registerCommand: () => disposable, executeCommand() {} },
+  commands: {
+    registerCommand: () => disposable,
+    executeCommand: (command: string) => {
+      if (command !== "setContext") editor.focusMoves.push(command);
+    },
+  },
   window: {
+    activeTerminal: {
+      show: (preserveFocus?: boolean) => {
+        if (!preserveFocus) editor.focusMoves.push("terminal");
+      },
+    },
     get state() {
       return { focused: editor.focused };
     },
@@ -93,8 +104,12 @@ mock.module("vscode", () => ({
       editor.onWindowStateChanged = listener;
       return disposable;
     },
-    showTextDocument: async ({ uri }: { uri: { fsPath: string } }) => {
+    showTextDocument: async (
+      { uri }: { uri: { fsPath: string } },
+      { preserveFocus }: { preserveFocus?: boolean },
+    ) => {
       editor.shown.push(uri.fsPath);
+      if (!preserveFocus) editor.focusMoves.push("editor");
       return { revealRange() {} };
     },
   },
@@ -145,6 +160,7 @@ describe("extension", () => {
   async function openWindow(folders: string[]) {
     editor.folders = folders;
     editor.shown = [];
+    editor.focusMoves = [];
     const listening = new Promise<void>((resolve) => {
       editor.onListening = resolve;
     });
@@ -202,6 +218,21 @@ describe("extension", () => {
       highlights: narrations.map((narration) => ({ line: 1, narration })),
     });
   }
+
+  // Otherwise what the user is typing acts on the file that was just shown. In
+  // the Explorer, clearing a line with Cmd+Backspace deletes it.
+  test("leaves the keyboard where the user is typing", async () => {
+    // Arrange
+    await openWindow([APP]);
+
+    // Act
+    await send("/open", { file: `${APP}/index.ts`, line: 1 });
+    await Bun.sleep(200); // focus must not move a moment later either
+
+    // Assert
+    expect(editor.shown).toEqual([`${APP}/index.ts`]);
+    expect(editor.focusMoves).toEqual([]);
+  });
 
   test("shows a file from any workspace folder", async () => {
     // Arrange

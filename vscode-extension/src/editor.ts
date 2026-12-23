@@ -27,25 +27,16 @@ export async function openFileAtLine(
   assertInWorkspace(filePath);
   const request = ++newestRequest;
 
-  const activeTerminal = vscode.window.activeTerminal;
-
   const uri = vscode.Uri.file(filePath);
   const doc = await vscode.workspace.openTextDocument(uri);
   if (request !== newestRequest) return null;
+  // Never take the keyboard, not even briefly, such as to reveal the file in the
+  // Explorer: what the user is typing would act on the file, or even delete it.
   const editor = await vscode.window.showTextDocument(doc, {
     preview: false,
     preserveFocus: true,
   });
   if (request !== newestRequest) return null;
-
-  vscode.commands.executeCommand("revealInExplorer", uri);
-  setTimeout(() => {
-    if (activeTerminal) {
-      activeTerminal.show(false);
-    } else {
-      vscode.commands.executeCommand("workbench.action.focusPanel");
-    }
-  }, 150);
 
   const startLine = Math.max(0, line - 1);
   const end = endLine ? Math.max(0, endLine - 1) : startLine;
