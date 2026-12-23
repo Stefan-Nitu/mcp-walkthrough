@@ -2,7 +2,7 @@
 
 > **Auto-generated** - Run `scripts/generate-project-tree.sh` to update
 
-Last updated: 2026-12-20 03:19:27
+Last updated: 2026-12-23 12:34:54
 
 ## Directory Structure
 
@@ -18,9 +18,13 @@ Last updated: 2026-12-20 03:19:27
 |   |-- TDD.md
 |   `-- TESTING.md
 |-- scripts
+|   |-- fresh-install-smoke-test.mjs
 |   |-- generate-project-tree.sh
 |   |-- postinstall.cjs
 |   `-- test-open-file.ts
+|-- skills
+|   `-- explaining-code
+|       `-- SKILL.md
 |-- src
 |   |-- use-cases
 |   |   `-- walkthrough-dispatcher.ts
@@ -30,16 +34,19 @@ Last updated: 2026-12-20 03:19:27
 |   |-- code-cli.ts
 |   |-- config.ts
 |   |-- index.ts
+|   |-- server.ts
 |   |-- socket.ts
 |   `-- tts.ts
 |-- tests
 |   |-- bridge-sockets.test.ts
 |   |-- bridge.test.ts
 |   |-- code-cli.test.ts
+|   |-- config.test.ts
 |   |-- extension-install.test.ts
 |   |-- extension-tts.test.ts
 |   |-- extension.test.ts
 |   |-- postinstall.test.ts
+|   |-- server.test.ts
 |   |-- socket.test.ts
 |   |-- tts.test.ts
 |   |-- walkthrough-coordinator.test.ts
@@ -75,11 +82,11 @@ Last updated: 2026-12-20 03:19:27
 |-- tsconfig.build.json
 `-- tsconfig.json
 
-10 directories, 57 files
+12 directories, 62 files
 ```
 
 ## Statistics
 
-- **Source files**: 8 TypeScript files
-- **Test files**: 12 TypeScript files
+- **Source files**: 9 TypeScript files
+- **Test files**: 14 TypeScript files
 
