@@ -61,10 +61,5 @@ jobs:
     - name: Build
       run: bunx tsc -p tsconfig.build.json
 
-    - name: Verify server starts on Node.js ${{ matrix.node-version }}
-      run: |
-        node dist/index.js &
-        SERVER_PID=$!
-        sleep 3
-        kill $SERVER_PID 2>/dev/null || true
-        echo "Server started and stopped successfully on Node.js ${{ matrix.node-version }}"
+    - name: Install and run the packed server on Node.js ${{ matrix.node-version }}
+      run: bun run test:fresh-install

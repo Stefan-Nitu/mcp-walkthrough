@@ -49,34 +49,34 @@ exit 0
     return { cli, changes };
   }
 
-  test("installs it when the editor doesn't have it", () => {
+  test("installs it when the editor doesn't have it", async () => {
     // Arrange
     const { cli, changes } = makeEditor(["some.other-extension"]);
 
     // Act
-    _ensureInstalledIn(cli);
+    await _ensureInstalledIn(cli);
 
     // Assert
     expect(changes()).toEqual(["--install-extension walkthrough-bridge.vsix"]);
   });
 
-  test("changes nothing when the editor already has it", () => {
+  test("changes nothing when the editor already has it", async () => {
     // Arrange
     const { cli, changes } = makeEditor([CURRENT_ID]);
 
     // Act
-    _ensureInstalledIn(cli);
+    await _ensureInstalledIn(cli);
 
     // Assert
     expect(changes()).toEqual([]);
   });
 
-  test("replaces a copy from before the extension had a publisher", () => {
+  test("replaces a copy from before the extension had a publisher", async () => {
     // Arrange
     const { cli, changes } = makeEditor([OLD_ID]);
 
     // Act
-    _ensureInstalledIn(cli);
+    await _ensureInstalledIn(cli);
 
     // Assert
     expect(changes()).toEqual([
@@ -85,23 +85,23 @@ exit 0
     ]);
   });
 
-  test("removes an old copy left next to the current one", () => {
+  test("removes an old copy left next to the current one", async () => {
     // Arrange
     const { cli, changes } = makeEditor([CURRENT_ID, OLD_ID]);
 
     // Act
-    _ensureInstalledIn(cli);
+    await _ensureInstalledIn(cli);
 
     // Assert
     expect(changes()).toEqual([`--uninstall-extension ${OLD_ID}`]);
   });
 
-  test("keeps the old copy when the new one can't be installed", () => {
+  test("keeps the old copy when the new one can't be installed", async () => {
     // Arrange
     const { cli, changes } = makeEditor([OLD_ID], { installFails: true });
 
     // Act
-    _ensureInstalledIn(cli);
+    await _ensureInstalledIn(cli);
 
     // Assert
     expect(changes()).toEqual(["--install-extension walkthrough-bridge.vsix"]);

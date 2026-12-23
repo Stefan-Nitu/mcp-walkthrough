@@ -39,15 +39,27 @@ Add to your MCP config (`mcpServers` key):
 | VS Code Copilot | `.vscode/mcp.json` |
 | Windsurf | `~/.codeium/windsurf/mcp_config.json` |
 
-### Skill (Claude Code)
+### Skill
+
+The server ships an [Agent Skill](https://agentskills.io), `explaining-code`, and serves it through MCP's [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview). A client that supports the extension offers the skill once the server is connected; there is nothing else to install. With it, the agent shows code in your editor when you ask how something works, and writes steps that sound right when read aloud.
+
+Claude Code 2.1.331 or later loads it when you ask for an explanation. To run it yourself, type `/walkthrough:explaining-code`, starting with the name you gave the server. Claude Code does not load skills from servers in `claude -p`, in the Agent SDK or from `claude_desktop_config.json`; its documentation lists [the supported setups](https://code.claude.com/docs/en/mcp#where-mcp-skills-are-supported).
+
+If the skill is missing, start a new session first: the first start with `npx` includes the download, which can take longer than Claude Code waits. After an upgrade from 0.4.0 or earlier, it can stay missing for up to 7 days, because Claude Code remembers, for each project folder, that the old server didn't answer in time. To make it ask again, run this in that folder, then start a new session:
+
+```bash
+MCP_PROTOCOL_NEGOTIATION=auto claude mcp get walkthrough
+```
+
+For a client without the extension, install the skill from this repository:
 
 ```bash
 npx skills add stefan-nitu/mcp-walkthrough
 ```
 
-Installs the walkthrough skill so Claude auto-loads the tools when you ask it to explain code.
+Where the server already provides the skill, a copy makes it appear twice. Remove one you installed earlier, when it was called `mcp-walkthrough`.
 
-> **Note:** Requires VS Code, VS Code Insiders, or Cursor. A companion VS Code extension is automatically installed on `npm install`.
+> **Note:** Requires Node.js 20 or later, and VS Code, VS Code Insiders, or Cursor. A companion VS Code extension is automatically installed on `npm install`.
 
 ## What It Does
 
@@ -196,8 +208,9 @@ A socket nothing listens on, such as one a crashed window left behind, is skippe
 
 ```bash
 bun install
-bun test              # 88 tests
+bun test              # Unit and protocol tests
 bun run build         # Builds MCP server + VS Code extension
+bun run test:fresh-install   # Packs, installs and runs the built server
 bun run typecheck     # Type checking
 bun run lint          # Biome linting
 ```

@@ -1,15 +1,18 @@
-import { execSync } from "node:child_process";
+import { exec } from "node:child_process";
 import { existsSync } from "node:fs";
 import * as http from "node:http";
 import { dirname, join } from "node:path";
 import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { resolveAllCodeClis } from "./code-cli.js";
 import { allBridgeSockets, socketCandidates } from "./socket.js";
 import { logger } from "./utils/logger.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+
+const run = promisify(exec);
 
 const EXTENSION_ID = "stefan-nitu.walkthrough-bridge";
 // The ID editors gave the extension before it had a publisher. Both copies
@@ -20,7 +23,7 @@ const VSIX_PATH = join(
   "../vscode-extension/walkthrough-bridge.vsix",
 );
 
-export function ensureExtensionInstalled(): void {
+export async function ensureExtensionInstalled(): Promise<void> {
   const clis = resolveAllCodeClis();
   if (clis.length === 0) {
     logger.warn(
@@ -34,13 +37,14 @@ export function ensureExtensionInstalled(): void {
     return;
   }
 
-  for (const cli of clis) _ensureInstalledIn(cli);
+  // One at a time, because the same editor can be listed under several paths.
+  for (const cli of clis) await _ensureInstalledIn(cli);
 }
 
-export function _ensureInstalledIn(cli: string): void {
+export async function _ensureInstalledIn(cli: string): Promise<void> {
   let installed = "";
   try {
-    installed = execSync(`"${cli}" --list-extensions`, { encoding: "utf-8" });
+    installed = (await run(`"${cli}" --list-extensions`)).stdout;
   } catch {
     logger.warn({ cli }, "Could not check installed extensions");
   }
@@ -49,9 +53,7 @@ export function _ensureInstalledIn(cli: string): void {
     logger.info({ cli }, "Walkthrough bridge extension already installed");
   } else {
     try {
-      execSync(`"${cli}" --install-extension "${VSIX_PATH}"`, {
-        encoding: "utf-8",
-      });
+      await run(`"${cli}" --install-extension "${VSIX_PATH}"`);
       logger.info({ cli }, "Installed walkthrough bridge extension");
     } catch (error) {
       logger.error({ cli, err: error }, "Failed to install extension");
@@ -61,9 +63,7 @@ export function _ensureInstalledIn(cli: string): void {
 
   if (installed.includes(OLD_EXTENSION_ID)) {
     try {
-      execSync(`"${cli}" --uninstall-extension ${OLD_EXTENSION_ID}`, {
-        encoding: "utf-8",
-      });
+      await run(`"${cli}" --uninstall-extension ${OLD_EXTENSION_ID}`);
       logger.info({ cli }, "Removed the old copy of the extension");
     } catch (error) {
       logger.error({ cli, err: error }, "Failed to remove the old extension");
