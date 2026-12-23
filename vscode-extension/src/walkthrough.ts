@@ -21,6 +21,7 @@ export interface Walkthrough {
   pause(): Result;
   resume(): Result;
   giveWay(): boolean;
+  dismissFinished(): void;
   status(): Result;
   stop(): void;
 }
@@ -207,10 +208,16 @@ export function createWalkthrough(
 
   // Makes room for an explanation. Tells whether there is a tour to go back to.
   function giveWay(): boolean {
+    dismissFinished();
     const isPaused = pause().ok === true;
     drawnStep = null;
     isCovered = true;
     return isPaused;
+  }
+
+  // One that hasn't finished yet still has bubbles to show, so it goes on.
+  function dismissFinished() {
+    if (coordinator.isFinished()) coordinator.stop();
   }
 
   function control(result: ControlResult): Result {
@@ -229,5 +236,16 @@ export function createWalkthrough(
     coordinator.stop();
   }
 
-  return { start, next, prev, goto, pause, resume, giveWay, status, stop };
+  return {
+    start,
+    next,
+    prev,
+    goto,
+    pause,
+    resume,
+    giveWay,
+    dismissFinished,
+    status,
+    stop,
+  };
 }

@@ -642,6 +642,49 @@ describe("extension", () => {
       expect(bubblesOnScreen()).toEqual(["index.ts:1 Intro."]);
     });
 
+    describe("once the tour has finished", () => {
+      // All of it has been read out, and its last bubble is still on screen.
+      async function finishTour() {
+        const voice = await startTour();
+        for (let line = 0; line < 3; line++) {
+          await voice.hears(line + 1);
+          voice.finish[line]?.();
+        }
+        await Bun.sleep(20);
+        expect(bubblesOnScreen()).toEqual(["two.ts:30 Two."]);
+      }
+
+      test("takes its place, with no tour to go back to", async () => {
+        // Arrange
+        await finishTour();
+
+        // Act
+        const reply = await explain("Aside.");
+        await Bun.sleep(20);
+
+        // Assert
+        expect(reply).toEqual({ ok: true });
+        expect(bubblesOnScreen()).toEqual(["index.ts:1 Intro."]);
+        expect(await send("/walkthrough/status")).toMatchObject({
+          active: false,
+        });
+      });
+
+      test("clearing the bubbles dismisses the tour as well", async () => {
+        // Arrange
+        await finishTour();
+
+        // Act
+        await send("/clear");
+
+        // Assert
+        expect(bubblesOnScreen()).toEqual([]);
+        expect(await send("/walkthrough/status")).toMatchObject({
+          active: false,
+        });
+      });
+    });
+
     test("says that the tour is paused, even if it couldn't be shown", async () => {
       // Arrange
       await startTour();

@@ -2,7 +2,7 @@
 
 > **Auto-generated** - Run `scripts/generate-project-tree.sh` to update
 
-Last updated: 2026-12-23 16:05:28
+Last updated: 2026-12-23 16:16:07
 
 ## Directory Structure
 

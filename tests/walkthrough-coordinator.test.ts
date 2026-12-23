@@ -386,6 +386,65 @@ describe("WalkthroughCoordinator", () => {
     });
   });
 
+  describe("the end of a tour", () => {
+    // The last line of the last step is being read out.
+    async function readLastLine() {
+      const { sut, pull } = makeSUT(makeConfig({ autoplay: true }));
+      sut.start([makeStep()]);
+      await pull(); // show
+      sut.next("auto");
+      await pull(); // highlight
+      return { sut, pull };
+    }
+
+    test("stays on screen, with Dismiss instead of Next", async () => {
+      // Arrange
+      const { sut, pull } = await readLastLine();
+
+      // Act
+      sut.next("auto");
+      const state = await pull();
+      sut.next("auto");
+
+      // Assert
+      await expectNothing(pull);
+      expect(sut.status()).toMatchObject({ active: true, currentStep: 0 });
+      expect(state.bubble?.text).toContain("Shift+↓` **Dismiss**");
+      expect(state.bubble?.text).toContain("Shift+←` **Prev**");
+      expect(state.bubble?.text).not.toMatch(/\*\*(Next|Pause|Stop)\*\*/);
+    });
+
+    test("is one press of Next away while the last line is read, and one more dismisses it", async () => {
+      // Arrange
+      const { sut, pull } = await readLastLine();
+
+      // Act
+      sut.next("manual");
+      const first = await pull();
+      sut.next("auto"); // end of the line it cut off
+      sut.next("manual");
+      const second = await pull();
+
+      // Assert
+      expect(first.phase).toBe("idle");
+      expect(second.phase).toBe("inactive");
+    });
+
+    test("leaves nothing to pause", async () => {
+      // Arrange
+      const { sut, pull } = await readLastLine();
+      sut.next("auto");
+      await pull(); // idle
+
+      // Act
+      const result = sut.pause();
+
+      // Assert
+      expect(result.ok).toBe(false);
+      expect(sut.status().paused).toBe(false);
+    });
+  });
+
   describe("prev(manual)", () => {
     test("goes back one highlight", async () => {
       // Arrange

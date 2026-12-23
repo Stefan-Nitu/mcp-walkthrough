@@ -141,14 +141,14 @@ View or update global config. Changes persist across sessions.
 
 ### Keyboard Shortcuts
 
-Shown at the bottom of every tour bubble. They work only while a tour is running, so outside a tour `Cmd+Shift+arrow` keeps its usual text-selection behavior. Use `Ctrl` instead of `Cmd` on Windows and Linux.
+Shown at the bottom of every tour bubble. They work only while a tour is running, so outside a tour `Cmd+Shift+arrow` keeps its usual text-selection behavior. Use `Ctrl` instead of `Cmd` on Windows and Linux. The last step stays on screen after it has been read out, until you dismiss it.
 
 | Shortcut | Action |
 |---|---|
 | `Cmd+Shift+→` | Next step |
 | `Cmd+Shift+←` | Previous step |
 | `Cmd+Shift+↑` | Pause / resume |
-| `Cmd+Shift+↓` | Stop walkthrough |
+| `Cmd+Shift+↓` | Stop walkthrough, or dismiss it at the end |
 
 ## How It Works
 

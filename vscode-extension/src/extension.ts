@@ -109,6 +109,7 @@ export function activate(context: vscode.ExtensionContext) {
       }
 
       case "/clear":
+        walkthrough.dismissFinished();
         explanations.clear();
         return { ok: true };
 
