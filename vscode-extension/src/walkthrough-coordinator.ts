@@ -45,15 +45,17 @@ const NOT_RUNNING: ControlResult = {
 const CONTROLS_MODIFIER = process.platform === "darwin" ? "Cmd" : "Ctrl";
 const CONTROL_SEPARATOR = " &nbsp;&nbsp; **|** &nbsp;&nbsp; ";
 
-function controlsLine(paused: boolean): string {
+function controlsLine(paused: boolean, finished: boolean): string {
   const control = (arrow: string, label: string) =>
     `\`${CONTROLS_MODIFIER}+Shift+${arrow}\` **${label}**`;
-  const controls = [
-    control("→", "Next"),
-    control("←", "Prev"),
-    control("↑", paused ? "Resume" : "Pause"),
-    control("↓", "Stop"),
-  ];
+  const controls = finished
+    ? [control("←", "Prev"), control("↓", "Dismiss")]
+    : [
+        control("→", "Next"),
+        control("←", "Prev"),
+        control("↑", paused ? "Resume" : "Pause"),
+        control("↓", "Stop"),
+      ];
   return `\n\n---\n${controls.join(CONTROL_SEPARATOR)}`;
 }
 
@@ -68,6 +70,7 @@ export interface WalkthroughCoordinator
   restart(): void;
   stop(): void;
   status(): WalkthroughStatus;
+  isFinished(): boolean;
 }
 
 function validateStep(step: WalkthroughStep) {
@@ -192,7 +195,7 @@ export function createWalkthroughCoordinator(
       file: step.file,
       position: { line: step.line, endLine: step.endLine },
       selection,
-      bubble: { text: bubbleBase + controlsLine(paused), title },
+      bubble: { text: bubbleBase + controlsLine(paused, isFinished()), title },
       speak,
       statusLabel,
       paused,
@@ -250,6 +253,15 @@ export function createWalkthroughCoordinator(
       : highlightIndex >= numHighlights() - 1;
   }
 
+  function isLastStep(): boolean {
+    return stepIndex === steps.length - 1;
+  }
+
+  // The last step has been read out. It stays on screen until it's dismissed.
+  function isFinished(): boolean {
+    return phase === "idle" && isLastStep();
+  }
+
   // Voice is off, or the text here has nothing to read out, like a code block.
   function isSilent(): boolean {
     return !computeState().speak;
@@ -274,7 +286,7 @@ export function createWalkthroughCoordinator(
         return;
       }
       if (phase === "idle") {
-        if (!autoplay) return;
+        if (!autoplay || isLastStep()) return;
       } else if (
         !voiceEnabled ||
         (!spoke && (onLastPosition() || !isSilent()))
@@ -286,7 +298,8 @@ export function createWalkthroughCoordinator(
     } else {
       takeManualControl();
       // One press leaves the step, unless the tour would rest at its end first.
-      if (onLastPosition() && (autoplay || isSilent())) phase = "idle";
+      const rests = !autoplay || isLastStep();
+      if (onLastPosition() && (!rests || isSilent())) phase = "idle";
     }
 
     if (phase === "show") {
@@ -303,7 +316,7 @@ export function createWalkthroughCoordinator(
         phase = "idle";
       }
     } else if (phase === "idle") {
-      if (stepIndex < steps.length - 1) {
+      if (!isLastStep()) {
         stepIndex++;
         phase = "show";
         highlightIndex = 0;
@@ -362,7 +375,7 @@ export function createWalkthroughCoordinator(
   }
 
   function pause(): ControlResult {
-    if (phase === "inactive") return NOT_RUNNING;
+    if (phase === "inactive" || isFinished()) return NOT_RUNNING;
     if (paused) return { ok: true };
     paused = true;
     log(`pause: step=${stepIndex} phase=${phase} hl=${highlightIndex}`);
@@ -438,6 +451,7 @@ export function createWalkthroughCoordinator(
     restart,
     stop,
     status,
+    isFinished,
     [Symbol.asyncIterator]() {
       return {
         next: async () => ({ value: await read(), done: false }),
